@@ -1,0 +1,247 @@
+export type RuntimeKind = "agy" | "codex" | "api-provider";
+export type AccessLevel = "read-only" | "workspace" | "full";
+export type TaskStatus = "active" | "waiting_human" | "completed" | "archived";
+export type WorkerStatus =
+  | "starting"
+  | "idle"
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "closed";
+export type GateKind = "human_review" | "permission_approval";
+export type GateStatus = "pending" | "approved" | "rejected" | "cancelled";
+export type ProviderKind =
+  | "open-ai"
+  | "gemini"
+  | "anthropic"
+  | "deep-seek"
+  | "open-ai-compatible";
+export type UsageRange = "today" | "days7" | "days30";
+
+export interface AgentProfile {
+  id: string;
+  display_name: string;
+  runtime: RuntimeKind;
+  provider_id?: string | null;
+  model: string;
+  effort?: string | null;
+  mode?: string | null;
+  default_access: AccessLevel;
+  description: string;
+}
+
+export interface ModelProviderView {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  has_secret: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  detected_models: string[];
+}
+
+export interface LocalAgentModel {
+  id: string;
+  display_name: string;
+}
+
+export interface LocalAgentStatus {
+  runtime: RuntimeKind;
+  display_name: string;
+  binary_path: string;
+  installed: boolean;
+  available: boolean;
+  version?: string | null;
+  plan_label?: string | null;
+  models: LocalAgentModel[];
+  install_hint: string;
+  error?: string | null;
+  checked_at: string;
+}
+
+export interface RuntimePathsResponse {
+  agy_bin: string;
+  codex_bin: string;
+  data_dir: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  root_path: string;
+  default_lead_profile: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Whiteboard {
+  goal?: string | null;
+  decisions: string[];
+  open_questions: string[];
+  status_note?: string | null;
+}
+
+export interface Task {
+  id: string;
+  project_id: string;
+  title: string;
+  workspace_path: string;
+  branch?: string | null;
+  status: TaskStatus;
+  lead_worker_id?: string | null;
+  active_skill?: string | null;
+  whiteboard: Whiteboard;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkerSession {
+  id: string;
+  task_id: string;
+  parent_worker_id?: string | null;
+  profile_id: string;
+  runtime: RuntimeKind;
+  model: string;
+  access_level: AccessLevel;
+  native_session_id?: string | null;
+  status: WorkerStatus;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ArtifactSummary {
+  id: string;
+  task_id: string;
+  name: string;
+  latest_version: number;
+  latest_author: string;
+  updated_at: string;
+}
+
+export interface ArtifactVersion {
+  id: string;
+  artifact_id: string;
+  version: number;
+  content: string;
+  author: string;
+  change_summary?: string | null;
+  created_at: string;
+}
+
+export interface ArtifactDiffResponse {
+  name: string;
+  from_version: number;
+  to_version: number;
+  unified_diff: string;
+}
+
+export interface HumanGate {
+  id: string;
+  task_id: string;
+  worker_id?: string | null;
+  kind: GateKind;
+  title: string;
+  summary: string;
+  artifact_refs: string[];
+  options: string[];
+  status: GateStatus;
+  decision_option?: string | null;
+  decision_comment?: string | null;
+  version: number;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  scope: "repository" | "user_global" | "built_in";
+  path: string;
+}
+
+export interface QuotaBucket {
+  id: string;
+  label: string;
+  window: string;
+  remaining_fraction: number;
+  reset_time?: string | null;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string | null;
+  buckets: QuotaBucket[];
+}
+
+export interface RuntimeQuota {
+  runtime: RuntimeKind;
+  available: boolean;
+  plan_label?: string | null;
+  groups: QuotaGroup[];
+  error?: string | null;
+  fetched_at: string;
+}
+
+export interface QuotaSnapshot {
+  agy: RuntimeQuota;
+  codex: RuntimeQuota;
+  updated_at: string;
+}
+
+export interface UsageDailyBucket {
+  date: string;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface UsageModelBreakdown {
+  source_label: string;
+  model: string;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  avg_latency_ms: number;
+}
+
+export interface UsageSummary {
+  range: UsageRange;
+  total_turns: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  avg_latency_ms: number;
+  daily: UsageDailyBucket[];
+  by_model: UsageModelBreakdown[];
+}
+
+export interface GitDiffResponse {
+  branch?: string | null;
+  status_short: string;
+  unified_diff: string;
+}
+
+export interface EventEnvelope {
+  seq: number;
+  timestamp: string;
+  task_id?: string | null;
+  payload: Record<string, unknown> & { type: string };
+}
+
+export interface StreamEntry {
+  id: string;
+  role: string;
+  text: string;
+  isThought: boolean;
+  isTool: boolean;
+}

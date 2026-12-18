@@ -1,0 +1,24 @@
+{
+  "name": "Lila Code",
+  "id": "com.lila.code",
+  "version": "0.1.0",
+  "build": 1,
+  "theme": "theme.json",
+  "capabilities": {
+    "windows": true,
+    "application": true,
+    "clipboard": true,
+    "notifications": true,
+    "network": {
+      "hosts": ["127.0.0.1", "localhost"]
+    }
+  },
+  "dependencies": {
+    "lila-code-native": {
+      "path": "ext/lila-code-native"
+    },
+    "nsh-longbridge": {
+      "github": "longbridge/nsh-longbridge"
+    }
+  }
+}

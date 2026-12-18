@@ -1,0 +1,1390 @@
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Utc};
+use lila_protocol::{
+    AccessLevel, AgentProfile, ArtifactDiffResponse, ArtifactSummary, ArtifactVersion, CoreEvent,
+    EventEnvelope, GateKind, GateStatus, HumanGate, ModelProviderView, Project, ProviderKind,
+    RuntimeKind, Task, TaskStatus, UsageDailyBucket, UsageModelBreakdown, UsageRange, UsageSummary,
+    Whiteboard, WorkerSession, WorkerStatus,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use similar::TextDiff;
+use uuid::Uuid;
+
+use crate::config::default_profiles;
+use crate::runtime::api_provider::ProviderCredentials;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(db_path: &Path) -> Result<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create db directory {}", parent.display()))?;
+        }
+        let conn = Connection::open(db_path)
+            .with_context(|| format!("failed to open sqlite db {}", db_path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL UNIQUE,
+                default_lead_profile TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                branch TEXT,
+                status TEXT NOT NULL,
+                lead_worker_id TEXT,
+                active_skill TEXT,
+                whiteboard_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS worker_sessions (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                parent_worker_id TEXT,
+                profile_id TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                model TEXT NOT NULL,
+                access_level TEXT NOT NULL,
+                native_session_id TEXT,
+                status TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS artifacts (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                latest_version INTEGER NOT NULL,
+                latest_author TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(task_id, name)
+            );
+
+            CREATE TABLE IF NOT EXISTS artifact_versions (
+                id TEXT PRIMARY KEY,
+                artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+                version INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                author TEXT NOT NULL,
+                change_summary TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(artifact_id, version)
+            );
+
+            CREATE TABLE IF NOT EXISTS human_gates (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                worker_id TEXT,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                artifact_refs_json TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                decision_option TEXT,
+                decision_comment TEXT,
+                version INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS event_log (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                task_id TEXT,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                api_key TEXT NOT NULL,
+                default_model TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_profiles (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                provider_id TEXT,
+                model TEXT NOT NULL,
+                effort TEXT,
+                mode TEXT,
+                default_access TEXT NOT NULL,
+                description TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 100
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_records (
+                id TEXT PRIMARY KEY,
+                task_id TEXT,
+                worker_id TEXT,
+                source_label TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_kv (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+            CREATE INDEX IF NOT EXISTS idx_workers_task ON worker_sessions(task_id);
+            CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
+            CREATE INDEX IF NOT EXISTS idx_gates_task ON human_gates(task_id);
+            CREATE INDEX IF NOT EXISTS idx_event_log_task ON event_log(task_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created_at);
+            "#,
+        )?;
+
+        // Seed built-in agent profiles on first run
+        let profile_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM agent_profiles", [], |r| r.get(0))?;
+        if profile_count == 0 {
+            for (idx, p) in default_profiles().into_iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO agent_profiles
+                     (id, display_name, runtime, provider_id, model, effort, mode, default_access, description, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        p.id,
+                        p.display_name,
+                        serde_json::to_string(&p.runtime)?,
+                        p.provider_id,
+                        p.model,
+                        p.effort,
+                        p.mode,
+                        serde_json::to_string(&p.default_access)?,
+                        p.description,
+                        idx as i64,
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_project(
+        &self,
+        name: String,
+        root_path: String,
+        default_lead_profile: String,
+    ) -> Result<Project> {
+        let now = Utc::now();
+        let project = Project {
+            id: Uuid::new_v4().to_string(),
+            name,
+            root_path,
+            default_lead_profile,
+            created_at: now,
+            updated_at: now,
+        };
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO projects (id, name, root_path, default_lead_profile, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                project.id,
+                project.name,
+                project.root_path,
+                project.default_lead_profile,
+                project.created_at.to_rfc3339(),
+                project.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(project)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, root_path, default_lead_profile, created_at, updated_at
+             FROM projects ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Project {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                root_path: row.get(2)?,
+                default_lead_profile: row.get(3)?,
+                created_at: parse_dt(row.get::<_, String>(4)?),
+                updated_at: parse_dt(row.get::<_, String>(5)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn get_project(&self, project_id: &str) -> Result<Option<Project>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, name, root_path, default_lead_profile, created_at, updated_at
+             FROM projects WHERE id = ?1",
+            params![project_id],
+            |row| {
+                Ok(Project {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    root_path: row.get(2)?,
+                    default_lead_profile: row.get(3)?,
+                    created_at: parse_dt(row.get::<_, String>(4)?),
+                    updated_at: parse_dt(row.get::<_, String>(5)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_task(
+        &self,
+        project_id: String,
+        title: String,
+        workspace_path: String,
+        branch: Option<String>,
+        active_skill: Option<String>,
+        whiteboard: Whiteboard,
+    ) -> Result<Task> {
+        let now = Utc::now();
+        let task = Task {
+            id: Uuid::new_v4().to_string(),
+            project_id,
+            title,
+            workspace_path,
+            branch,
+            status: TaskStatus::Active,
+            lead_worker_id: None,
+            active_skill,
+            whiteboard,
+            created_at: now,
+            updated_at: now,
+        };
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                task.id,
+                task.project_id,
+                task.title,
+                task.workspace_path,
+                task.branch,
+                serde_json::to_string(&task.status)?,
+                task.lead_worker_id,
+                task.active_skill,
+                serde_json::to_string(&task.whiteboard)?,
+                task.created_at.to_rfc3339(),
+                task.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(task)
+    }
+
+    pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<Task>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let (sql, bound): (&str, Vec<&str>) = match project_id {
+            Some(pid) => (
+                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+                 FROM tasks WHERE project_id = ?1 ORDER BY updated_at DESC",
+                vec![pid],
+            ),
+            None => (
+                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+                 FROM tasks ORDER BY updated_at DESC",
+                vec![],
+            ),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = if let Some(pid) = bound.first() {
+            stmt.query_map(params![pid], map_task_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_task_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn get_task(&self, task_id: &str) -> Result<Option<Task>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+             FROM tasks WHERE id = ?1",
+            params![task_id],
+            map_task_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn update_task_whiteboard(&self, task_id: &str, whiteboard: Whiteboard) -> Result<Task> {
+        let now = Utc::now();
+        {
+            let conn = self.conn.lock().expect("store mutex poisoned");
+            let affected = conn.execute(
+                "UPDATE tasks SET whiteboard_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![serde_json::to_string(&whiteboard)?, now.to_rfc3339(), task_id],
+            )?;
+            if affected == 0 {
+                bail!("task not found: {task_id}");
+            }
+        }
+        self.get_task(task_id)?
+            .ok_or_else(|| anyhow!("task not found after update: {task_id}"))
+    }
+
+    pub fn set_task_status(&self, task_id: &str, status: TaskStatus) -> Result<Task> {
+        let now = Utc::now();
+        {
+            let conn = self.conn.lock().expect("store mutex poisoned");
+            conn.execute(
+                "UPDATE tasks SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                params![serde_json::to_string(&status)?, now.to_rfc3339(), task_id],
+            )?;
+        }
+        self.get_task(task_id)?
+            .ok_or_else(|| anyhow!("task not found: {task_id}"))
+    }
+
+    pub fn set_task_lead_worker(&self, task_id: &str, worker_id: &str) -> Result<()> {
+        let now = Utc::now();
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE tasks SET lead_worker_id = COALESCE(lead_worker_id, ?1), updated_at = ?2 WHERE id = ?3",
+            params![worker_id, now.to_rfc3339(), task_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn create_worker_session(
+        &self,
+        task_id: String,
+        parent_worker_id: Option<String>,
+        profile_id: String,
+        runtime: RuntimeKind,
+        model: String,
+        access_level: AccessLevel,
+        title: String,
+    ) -> Result<WorkerSession> {
+        let now = Utc::now();
+        let worker = WorkerSession {
+            id: Uuid::new_v4().to_string(),
+            task_id,
+            parent_worker_id,
+            profile_id,
+            runtime,
+            model,
+            access_level,
+            native_session_id: None,
+            status: WorkerStatus::Starting,
+            title,
+            created_at: now,
+            updated_at: now,
+        };
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO worker_sessions
+             (id, task_id, parent_worker_id, profile_id, runtime, model, access_level, native_session_id, status, title, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                worker.id,
+                worker.task_id,
+                worker.parent_worker_id,
+                worker.profile_id,
+                serde_json::to_string(&worker.runtime)?,
+                worker.model,
+                serde_json::to_string(&worker.access_level)?,
+                worker.native_session_id,
+                serde_json::to_string(&worker.status)?,
+                worker.title,
+                worker.created_at.to_rfc3339(),
+                worker.updated_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(worker)
+    }
+
+    pub fn update_worker_status(
+        &self,
+        worker_id: &str,
+        status: WorkerStatus,
+        native_session_id: Option<String>,
+    ) -> Result<WorkerSession> {
+        let now = Utc::now();
+        {
+            let conn = self.conn.lock().expect("store mutex poisoned");
+            conn.execute(
+                "UPDATE worker_sessions
+                 SET status = ?1,
+                     native_session_id = COALESCE(?2, native_session_id),
+                     updated_at = ?3
+                 WHERE id = ?4",
+                params![
+                    serde_json::to_string(&status)?,
+                    native_session_id,
+                    now.to_rfc3339(),
+                    worker_id
+                ],
+            )?;
+        }
+        self.get_worker(worker_id)?
+            .ok_or_else(|| anyhow!("worker not found: {worker_id}"))
+    }
+
+    pub fn get_worker(&self, worker_id: &str) -> Result<Option<WorkerSession>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, task_id, parent_worker_id, profile_id, runtime, model, access_level, native_session_id, status, title, created_at, updated_at
+             FROM worker_sessions WHERE id = ?1",
+            params![worker_id],
+            map_worker_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_workers(&self, task_id: &str) -> Result<Vec<WorkerSession>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, task_id, parent_worker_id, profile_id, runtime, model, access_level, native_session_id, status, title, created_at, updated_at
+             FROM worker_sessions WHERE task_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], map_worker_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn write_artifact(
+        &self,
+        task_id: &str,
+        name: &str,
+        content: String,
+        author: String,
+        change_summary: Option<String>,
+    ) -> Result<(ArtifactSummary, ArtifactVersion)> {
+        let now = Utc::now();
+        let conn = self.conn.lock().expect("store mutex poisoned");
+
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, latest_version FROM artifacts WHERE task_id = ?1 AND name = ?2",
+                params![task_id, name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (artifact_id, next_version) = match existing {
+            Some((id, current_ver)) => {
+                let next = current_ver + 1;
+                conn.execute(
+                    "UPDATE artifacts SET latest_version = ?1, latest_author = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![next, author, now.to_rfc3339(), id],
+                )?;
+                (id, next)
+            }
+            None => {
+                let id = Uuid::new_v4().to_string();
+                conn.execute(
+                    "INSERT INTO artifacts (id, task_id, name, latest_version, latest_author, updated_at)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5)",
+                    params![id, task_id, name, author, now.to_rfc3339()],
+                )?;
+                (id, 1)
+            }
+        };
+
+        let ver = ArtifactVersion {
+            id: Uuid::new_v4().to_string(),
+            artifact_id: artifact_id.clone(),
+            version: next_version,
+            content,
+            author: author.clone(),
+            change_summary,
+            created_at: now,
+        };
+        conn.execute(
+            "INSERT INTO artifact_versions (id, artifact_id, version, content, author, change_summary, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                ver.id,
+                ver.artifact_id,
+                ver.version,
+                ver.content,
+                ver.author,
+                ver.change_summary,
+                ver.created_at.to_rfc3339(),
+            ],
+        )?;
+
+        let summary = ArtifactSummary {
+            id: artifact_id,
+            task_id: task_id.to_string(),
+            name: name.to_string(),
+            latest_version: next_version,
+            latest_author: author,
+            updated_at: now,
+        };
+        Ok((summary, ver))
+    }
+
+    pub fn list_artifacts(&self, task_id: &str) -> Result<Vec<ArtifactSummary>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, task_id, name, latest_version, latest_author, updated_at
+             FROM artifacts WHERE task_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |row| {
+            Ok(ArtifactSummary {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                name: row.get(2)?,
+                latest_version: row.get(3)?,
+                latest_author: row.get(4)?,
+                updated_at: parse_dt(row.get::<_, String>(5)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn read_artifact(
+        &self,
+        task_id: &str,
+        name: &str,
+        version: Option<i64>,
+    ) -> Result<Option<ArtifactVersion>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let target: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, latest_version FROM artifacts WHERE task_id = ?1 AND name = ?2",
+                params![task_id, name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((artifact_id, latest)) = target else {
+            return Ok(None);
+        };
+        let requested = version.unwrap_or(latest);
+        conn.query_row(
+            "SELECT id, artifact_id, version, content, author, change_summary, created_at
+             FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2",
+            params![artifact_id, requested],
+            |row| {
+                Ok(ArtifactVersion {
+                    id: row.get(0)?,
+                    artifact_id: row.get(1)?,
+                    version: row.get(2)?,
+                    content: row.get(3)?,
+                    author: row.get(4)?,
+                    change_summary: row.get(5)?,
+                    created_at: parse_dt(row.get::<_, String>(6)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn diff_artifact(
+        &self,
+        task_id: &str,
+        name: &str,
+        from_version: i64,
+        to_version: i64,
+    ) -> Result<ArtifactDiffResponse> {
+        let old = self
+            .read_artifact(task_id, name, Some(from_version))?
+            .ok_or_else(|| anyhow!("artifact {name} v{from_version} not found"))?;
+        let new = self
+            .read_artifact(task_id, name, Some(to_version))?
+            .ok_or_else(|| anyhow!("artifact {name} v{to_version} not found"))?;
+
+        let diff = TextDiff::from_lines(&old.content, &new.content);
+        let unified_diff = diff
+            .unified_diff()
+            .header(
+                &format!("{name}@v{from_version}"),
+                &format!("{name}@v{to_version}"),
+            )
+            .to_string();
+
+        Ok(ArtifactDiffResponse {
+            name: name.to_string(),
+            from_version,
+            to_version,
+            unified_diff,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_gate(
+        &self,
+        task_id: String,
+        worker_id: Option<String>,
+        kind: GateKind,
+        title: String,
+        summary: String,
+        artifact_refs: Vec<String>,
+        options: Vec<String>,
+        metadata: Value,
+    ) -> Result<HumanGate> {
+        let now = Utc::now();
+        let gate = HumanGate {
+            id: Uuid::new_v4().to_string(),
+            task_id,
+            worker_id,
+            kind,
+            title,
+            summary,
+            artifact_refs,
+            options,
+            metadata,
+            status: GateStatus::Pending,
+            decision_option: None,
+            decision_comment: None,
+            version: 1,
+            created_at: now,
+            resolved_at: None,
+        };
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO human_gates
+             (id, task_id, worker_id, kind, title, summary, artifact_refs_json, options_json, metadata_json, status, decision_option, decision_comment, version, created_at, resolved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, 1, ?11, NULL)",
+            params![
+                gate.id,
+                gate.task_id,
+                gate.worker_id,
+                serde_json::to_string(&gate.kind)?,
+                gate.title,
+                gate.summary,
+                serde_json::to_string(&gate.artifact_refs)?,
+                serde_json::to_string(&gate.options)?,
+                serde_json::to_string(&gate.metadata)?,
+                serde_json::to_string(&gate.status)?,
+                gate.created_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(gate)
+    }
+
+    pub fn list_gates(&self, task_id: Option<&str>, pending_only: bool) -> Result<Vec<HumanGate>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut sql = String::from(
+            "SELECT id, task_id, worker_id, kind, title, summary, artifact_refs_json, options_json, metadata_json, status, decision_option, decision_comment, version, created_at, resolved_at
+             FROM human_gates WHERE 1=1",
+        );
+        if task_id.is_some() {
+            sql.push_str(" AND task_id = ?1");
+        }
+        if pending_only {
+            sql.push_str(" AND status = '\"pending\"'");
+        }
+        sql.push_str(" ORDER BY created_at DESC");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = if let Some(tid) = task_id {
+            stmt.query_map(params![tid], map_gate_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_gate_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn get_gate(&self, gate_id: &str) -> Result<Option<HumanGate>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, task_id, worker_id, kind, title, summary, artifact_refs_json, options_json, metadata_json, status, decision_option, decision_comment, version, created_at, resolved_at
+             FROM human_gates WHERE id = ?1",
+            params![gate_id],
+            map_gate_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Optimistic-locked (CAS) gate resolution so desktop and future mobile clients never double-apply.
+    pub fn resolve_gate(
+        &self,
+        gate_id: &str,
+        expected_version: i64,
+        status: GateStatus,
+        decision_option: Option<String>,
+        decision_comment: Option<String>,
+    ) -> Result<HumanGate> {
+        let now = Utc::now();
+        {
+            let conn = self.conn.lock().expect("store mutex poisoned");
+            let affected = conn.execute(
+                "UPDATE human_gates
+                 SET status = ?1,
+                     decision_option = ?2,
+                     decision_comment = ?3,
+                     version = version + 1,
+                     resolved_at = ?4
+                 WHERE id = ?5 AND version = ?6 AND status = '\"pending\"'",
+                params![
+                    serde_json::to_string(&status)?,
+                    decision_option,
+                    decision_comment,
+                    now.to_rfc3339(),
+                    gate_id,
+                    expected_version,
+                ],
+            )?;
+            if affected == 0 {
+                bail!("gate {gate_id} already resolved or version conflict (expected v{expected_version})");
+            }
+        }
+        self.get_gate(gate_id)?
+            .ok_or_else(|| anyhow!("gate not found after resolve: {gate_id}"))
+    }
+
+    pub fn append_event(
+        &self,
+        task_id: Option<String>,
+        payload: CoreEvent,
+    ) -> Result<EventEnvelope> {
+        let now = Utc::now();
+        let payload_json = serde_json::to_string(&payload)?;
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO event_log (timestamp, task_id, payload_json) VALUES (?1, ?2, ?3)",
+            params![now.to_rfc3339(), task_id, payload_json],
+        )?;
+        let seq = conn.last_insert_rowid();
+        Ok(EventEnvelope {
+            seq,
+            timestamp: now,
+            task_id,
+            payload,
+        })
+    }
+
+    pub fn list_events_after(
+        &self,
+        after_seq: i64,
+        task_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EventEnvelope>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let limit_i64 = limit as i64;
+        if let Some(tid) = task_id {
+            let mut stmt = conn.prepare(
+                "SELECT seq, timestamp, task_id, payload_json
+                 FROM event_log WHERE seq > ?1 AND task_id = ?2 ORDER BY seq ASC LIMIT ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![after_seq, tid, limit_i64], map_event_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT seq, timestamp, task_id, payload_json
+                 FROM event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![after_seq, limit_i64], map_event_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
+    }
+
+    pub fn latest_seq(&self) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let seq: Option<i64> = conn
+            .query_row("SELECT MAX(seq) FROM event_log", [], |row| row.get(0))
+            .optional()?
+            .flatten();
+        Ok(seq.unwrap_or(0))
+    }
+
+    // ---- Key-Value Settings ----
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT value FROM app_kv WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO app_kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---- Model Providers ----
+    pub fn create_provider(
+        &self,
+        name: String,
+        kind: ProviderKind,
+        base_url: String,
+        api_key: String,
+        default_model: String,
+    ) -> Result<ModelProviderView> {
+        let now = Utc::now();
+        let id = Uuid::new_v4().to_string();
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO model_providers (id, name, kind, base_url, api_key, default_model, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+            params![
+                id,
+                name,
+                serde_json::to_string(&kind)?,
+                base_url,
+                api_key,
+                default_model,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )?;
+        Ok(ModelProviderView {
+            id,
+            name,
+            kind,
+            base_url,
+            default_model,
+            has_secret: !api_key.trim().is_empty(),
+            enabled: true,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn list_providers(&self) -> Result<Vec<ModelProviderView>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, kind, base_url, api_key, default_model, enabled, created_at, updated_at
+             FROM model_providers ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], map_provider_view)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn get_provider_credentials(
+        &self,
+        provider_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<Option<ProviderCredentials>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, name, kind, base_url, api_key, default_model
+             FROM model_providers WHERE id = ?1",
+            params![provider_id],
+            |row| {
+                let kind_s: String = row.get(2)?;
+                let default_model: String = row.get(5)?;
+                Ok(ProviderCredentials {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: serde_json::from_str(&kind_s).unwrap_or(ProviderKind::OpenAiCompatible),
+                    base_url: row.get(3)?,
+                    api_key: row.get(4)?,
+                    model: model_override
+                        .filter(|m| !m.trim().is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or(default_model),
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn update_provider(
+        &self,
+        provider_id: &str,
+        name: Option<String>,
+        base_url: Option<String>,
+        api_key: Option<String>,
+        default_model: Option<String>,
+        enabled: Option<bool>,
+    ) -> Result<ModelProviderView> {
+        let now = Utc::now();
+        {
+            let conn = self.conn.lock().expect("store mutex poisoned");
+            let existing: (String, String, String, String, i64) = conn.query_row(
+                "SELECT name, base_url, api_key, default_model, enabled FROM model_providers WHERE id = ?1",
+                params![provider_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            let next_name = name.unwrap_or(existing.0);
+            let next_url = base_url.unwrap_or(existing.1);
+            let next_key = api_key
+                .filter(|k| !k.trim().is_empty())
+                .unwrap_or(existing.2);
+            let next_model = default_model.unwrap_or(existing.3);
+            let next_enabled = enabled.map(|b| if b { 1 } else { 0 }).unwrap_or(existing.4);
+
+            conn.execute(
+                "UPDATE model_providers
+                 SET name = ?1, base_url = ?2, api_key = ?3, default_model = ?4, enabled = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    next_name,
+                    next_url,
+                    next_key,
+                    next_model,
+                    next_enabled,
+                    now.to_rfc3339(),
+                    provider_id,
+                ],
+            )?;
+        }
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, name, kind, base_url, api_key, default_model, enabled, created_at, updated_at
+             FROM model_providers WHERE id = ?1",
+            params![provider_id],
+            map_provider_view,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_provider(&self, provider_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "DELETE FROM model_providers WHERE id = ?1",
+            params![provider_id],
+        )?;
+        Ok(())
+    }
+
+    // ---- Agent Profiles ----
+    pub fn list_profiles(&self) -> Result<Vec<AgentProfile>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, display_name, runtime, provider_id, model, effort, mode, default_access, description
+             FROM agent_profiles ORDER BY sort_order ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_profile_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn get_profile(&self, profile_id: &str) -> Result<Option<AgentProfile>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, display_name, runtime, provider_id, model, effort, mode, default_access, description
+             FROM agent_profiles WHERE id = ?1",
+            params![profile_id],
+            map_profile_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_profile(&self, profile: AgentProfile) -> Result<AgentProfile> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO agent_profiles
+             (id, display_name, runtime, provider_id, model, effort, mode, default_access, description, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 100)
+             ON CONFLICT(id) DO UPDATE SET
+               display_name = excluded.display_name,
+               runtime = excluded.runtime,
+               provider_id = excluded.provider_id,
+               model = excluded.model,
+               effort = excluded.effort,
+               mode = excluded.mode,
+               default_access = excluded.default_access,
+               description = excluded.description",
+            params![
+                profile.id,
+                profile.display_name,
+                serde_json::to_string(&profile.runtime)?,
+                profile.provider_id,
+                profile.model,
+                profile.effort,
+                profile.mode,
+                serde_json::to_string(&profile.default_access)?,
+                profile.description,
+            ],
+        )?;
+        Ok(profile)
+    }
+
+    pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "DELETE FROM agent_profiles WHERE id = ?1",
+            params![profile_id],
+        )?;
+        Ok(())
+    }
+
+    // ---- Local Usage Analytics ----
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_usage(
+        &self,
+        task_id: Option<&str>,
+        worker_id: Option<&str>,
+        source_label: &str,
+        model: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        latency_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO usage_records
+             (id, task_id, worker_id, source_label, model, input_tokens, output_tokens, latency_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                Uuid::new_v4().to_string(),
+                task_id,
+                worker_id,
+                source_label,
+                model,
+                input_tokens,
+                output_tokens,
+                latency_ms,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn summarize_usage(&self, range: UsageRange) -> Result<UsageSummary> {
+        let days = match range {
+            UsageRange::Today => 1,
+            UsageRange::Days7 => 7,
+            UsageRange::Days30 => 30,
+        };
+        let cutoff = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+        let conn = self.conn.lock().expect("store mutex poisoned");
+
+        let (total_turns, total_in, total_out, avg_lat): (i64, i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    CAST(COALESCE(AVG(latency_ms), 0) AS INTEGER)
+             FROM usage_records WHERE created_at >= ?1",
+            params![cutoff],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+
+        let mut stmt_daily = conn.prepare(
+            "SELECT substr(created_at, 1, 10) AS d,
+                    COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0)
+             FROM usage_records
+             WHERE created_at >= ?1
+             GROUP BY d ORDER BY d ASC",
+        )?;
+        let daily = stmt_daily
+            .query_map(params![cutoff], |r| {
+                Ok(UsageDailyBucket {
+                    date: r.get(0)?,
+                    turns: r.get(1)?,
+                    input_tokens: r.get(2)?,
+                    output_tokens: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut stmt_models = conn.prepare(
+            "SELECT source_label,
+                    model,
+                    COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    CAST(COALESCE(AVG(latency_ms), 0) AS INTEGER)
+             FROM usage_records
+             WHERE created_at >= ?1
+             GROUP BY source_label, model
+             ORDER BY (COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0)) DESC, COUNT(*) DESC",
+        )?;
+        let by_model = stmt_models
+            .query_map(params![cutoff], |r| {
+                Ok(UsageModelBreakdown {
+                    source_label: r.get(0)?,
+                    model: r.get(1)?,
+                    turns: r.get(2)?,
+                    input_tokens: r.get(3)?,
+                    output_tokens: r.get(4)?,
+                    avg_latency_ms: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        Ok(UsageSummary {
+            range,
+            total_turns,
+            total_input_tokens: total_in,
+            total_output_tokens: total_out,
+            avg_latency_ms: avg_lat,
+            daily,
+            by_model,
+        })
+    }
+}
+
+fn parse_dt(s: String) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&s)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    let status_s: String = row.get(5)?;
+    let wb_s: String = row.get(8)?;
+    Ok(Task {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        title: row.get(2)?,
+        workspace_path: row.get(3)?,
+        branch: row.get(4)?,
+        status: serde_json::from_str(&status_s).unwrap_or(TaskStatus::Active),
+        lead_worker_id: row.get(6)?,
+        active_skill: row.get(7)?,
+        whiteboard: serde_json::from_str(&wb_s).unwrap_or_default(),
+        created_at: parse_dt(row.get::<_, String>(9)?),
+        updated_at: parse_dt(row.get::<_, String>(10)?),
+    })
+}
+
+fn map_worker_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerSession> {
+    let runtime_s: String = row.get(4)?;
+    let access_s: String = row.get(6)?;
+    let status_s: String = row.get(8)?;
+    Ok(WorkerSession {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        parent_worker_id: row.get(2)?,
+        profile_id: row.get(3)?,
+        runtime: serde_json::from_str(&runtime_s).unwrap_or(RuntimeKind::Agy),
+        model: row.get(5)?,
+        access_level: serde_json::from_str(&access_s).unwrap_or(AccessLevel::Workspace),
+        native_session_id: row.get(7)?,
+        status: serde_json::from_str(&status_s).unwrap_or(WorkerStatus::Idle),
+        title: row.get(9)?,
+        created_at: parse_dt(row.get::<_, String>(10)?),
+        updated_at: parse_dt(row.get::<_, String>(11)?),
+    })
+}
+
+fn map_gate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HumanGate> {
+    let kind_s: String = row.get(3)?;
+    let refs_s: String = row.get(6)?;
+    let opts_s: String = row.get(7)?;
+    let meta_s: String = row.get(8)?;
+    let status_s: String = row.get(9)?;
+    let resolved_s: Option<String> = row.get(14)?;
+    Ok(HumanGate {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        worker_id: row.get(2)?,
+        kind: serde_json::from_str(&kind_s).unwrap_or(GateKind::HumanReview),
+        title: row.get(4)?,
+        summary: row.get(5)?,
+        artifact_refs: serde_json::from_str(&refs_s).unwrap_or_default(),
+        options: serde_json::from_str(&opts_s).unwrap_or_default(),
+        metadata: serde_json::from_str(&meta_s).unwrap_or(Value::Null),
+        status: serde_json::from_str(&status_s).unwrap_or(GateStatus::Pending),
+        decision_option: row.get(10)?,
+        decision_comment: row.get(11)?,
+        version: row.get(12)?,
+        created_at: parse_dt(row.get::<_, String>(13)?),
+        resolved_at: resolved_s.map(parse_dt),
+    })
+}
+
+fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventEnvelope> {
+    let payload_s: String = row.get(3)?;
+    let payload: CoreEvent = serde_json::from_str(&payload_s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(EventEnvelope {
+        seq: row.get(0)?,
+        timestamp: parse_dt(row.get::<_, String>(1)?),
+        task_id: row.get(2)?,
+        payload,
+    })
+}
+
+fn map_provider_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelProviderView> {
+    let kind_s: String = row.get(2)?;
+    let api_key: String = row.get(4)?;
+    let enabled_i: i64 = row.get(6)?;
+    Ok(ModelProviderView {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        kind: serde_json::from_str(&kind_s).unwrap_or(ProviderKind::OpenAiCompatible),
+        base_url: row.get(3)?,
+        default_model: row.get(5)?,
+        has_secret: !api_key.trim().is_empty(),
+        enabled: enabled_i != 0,
+        created_at: parse_dt(row.get::<_, String>(7)?),
+        updated_at: parse_dt(row.get::<_, String>(8)?),
+    })
+}
+
+fn map_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfile> {
+    let runtime_s: String = row.get(2)?;
+    let access_s: String = row.get(7)?;
+    Ok(AgentProfile {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        runtime: serde_json::from_str(&runtime_s).unwrap_or(RuntimeKind::Agy),
+        provider_id: row.get(3)?,
+        model: row.get(4)?,
+        effort: row.get(5)?,
+        mode: row.get(6)?,
+        default_access: serde_json::from_str(&access_s).unwrap_or(AccessLevel::Workspace),
+        description: row.get(8)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_versioning_and_diff_work() -> Result<()> {
+        let store = Store::open_in_memory()?;
+        let proj = store.create_project(
+            "demo".into(),
+            "/tmp/demo".into(),
+            "neon-architect".into(),
+        )?;
+        let task = store.create_task(
+            proj.id,
+            "Build auth".into(),
+            "/tmp/demo".into(),
+            Some("main".into()),
+            Some("dual-model-arch-flow".into()),
+            Whiteboard::default(),
+        )?;
+
+        let (s1, v1) = store.write_artifact(
+            &task.id,
+            "spec.md",
+            "# Plan\nUse global lock\n".into(),
+            "neon".into(),
+            Some("Initial draft".into()),
+        )?;
+        assert_eq!(s1.latest_version, 1);
+        assert_eq!(v1.version, 1);
+
+        let (s2, v2) = store.write_artifact(
+            &task.id,
+            "spec.md",
+            "# Plan\nUse sharded rwlock per task\n".into(),
+            "neon".into(),
+            Some("Adopted Astra review".into()),
+        )?;
+        assert_eq!(s2.latest_version, 2);
+        assert_eq!(v2.version, 2);
+
+        let diff = store.diff_artifact(&task.id, "spec.md", 1, 2)?;
+        assert!(diff.unified_diff.contains("-Use global lock"));
+        assert!(diff.unified_diff.contains("+Use sharded rwlock per task"));
+        Ok(())
+    }
+
+    #[test]
+    fn gate_resolution_uses_optimistic_cas() -> Result<()> {
+        let store = Store::open_in_memory()?;
+        let proj = store.create_project("demo".into(), "/tmp/demo2".into(), "neon".into())?;
+        let task = store.create_task(
+            proj.id,
+            "Gate test".into(),
+            "/tmp/demo2".into(),
+            None,
+            None,
+            Whiteboard::default(),
+        )?;
+
+        let gate = store.create_gate(
+            task.id,
+            None,
+            GateKind::HumanReview,
+            "Approve Spec v2".into(),
+            "Summary".into(),
+            vec!["spec.md".into()],
+            vec!["Approve".into(), "Revise".into()],
+            Value::Null,
+        )?;
+        assert_eq!(gate.version, 1);
+
+        let resolved = store.resolve_gate(
+            &gate.id,
+            1,
+            GateStatus::Approved,
+            Some("Approve".into()),
+            Some("LGTM".into()),
+        )?;
+        assert_eq!(resolved.status, GateStatus::Approved);
+        assert_eq!(resolved.version, 2);
+
+        // Second concurrent attempt with stale version must fail
+        let second = store.resolve_gate(&gate.id, 1, GateStatus::Rejected, None, None);
+        assert!(second.is_err());
+        Ok(())
+    }
+}

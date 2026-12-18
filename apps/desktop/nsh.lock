@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "lila-code-native",
+      "version": "0.1.0",
+      "path": "ext/lila-code-native",
+      "module": "lila-code-native"
+    },
+    {
+      "name": "nsh-longbridge",
+      "version": "0.1.0",
+      "source": "git+https://github.com/longbridge/nsh-longbridge",
+      "commit": "dd2ea6f530912af43a46eae66582a07fb851571e",
+      "dir": "github.com/longbridge/nsh-longbridge/dd2ea6f53091",
+      "module": "nsh-longbridge"
+    }
+  ]
+}
