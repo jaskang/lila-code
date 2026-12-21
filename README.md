@@ -2,7 +2,7 @@
 
 Vendor-neutral 的多 Agent 编排工作台（ADE）：基于本地 Rust 宿主服务 `lila-core`，通过原生协议（`agy acp`、`codex app-server`）无损调度本机 `agy` 与 `codex`，并支持直接配置与调用各类 API 模型服务商，以共享版本化工件、平台级 MCP 工具与 `.agents/skills/` 驱动跨模型协作。
 
-完整产品形态与架构设计见 [DESIGN.md](./DESIGN.md)。
+完整产品形态与架构设计见 [产品形态与架构设计文档v1.md](./docs/产品形态与架构设计文档v1.md)。
 
 ## 项目结构
 
@@ -24,6 +24,10 @@ cargo build -p lila-cli
 nsh run apps/desktop
 # 或开发热重载模式：
 # nsh dev apps/desktop
+
+# 3. 一键打包独立 macOS 应用（内嵌 release 版 lila 二进制与内置 skills，双击即用）
+./scripts/package-macos.sh
+open "dist/Lila Code.app"
 ```
 
 ### 测试与诊断命令

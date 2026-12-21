@@ -1,6 +1,5 @@
 import { signal, Text, View } from "nsh";
 import {
-  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -14,9 +13,10 @@ import {
 } from "nsh-longbridge";
 import {
   addModelProvider,
+  editModelProvider,
   localAgents,
   localAgentsLoading,
-  profiles,
+  modelFamilies,
   providers,
   providerTestResults,
   refreshLocalAgents,
@@ -25,7 +25,7 @@ import {
   saveRuntimePaths,
   testModelProvider,
 } from "../../store";
-import type { ProviderKind } from "../../types";
+import type { ModelProviderView, ProviderKind } from "../../types";
 
 const PROVIDER_KIND_OPTIONS: Array<{
   value: ProviderKind;
@@ -67,12 +67,27 @@ export function ModelsAndAgentsPanel() {
   const provBaseUrl = signal("https://api.openai.com/v1");
   const provApiKey = signal("");
   const provModel = signal("gpt-4.1");
+  const provFormError = signal("");
   const savingProvider = signal(false);
   const testingId = signal<string | null>(null);
 
   const editPathsOpen = signal(false);
   const agyPathDraft = signal("");
   const codexPathDraft = signal("");
+
+  const editingProvider = signal<ModelProviderView | null>(null);
+  const editProvName = signal("");
+  const editProvUrl = signal("");
+  const editProvModel = signal("");
+  const editProvKey = signal("");
+
+  const openProviderEditor = (p: ModelProviderView) => {
+    editingProvider.set(p);
+    editProvName.set(p.name);
+    editProvUrl.set(p.base_url);
+    editProvModel.set(p.default_model);
+    editProvKey.set("");
+  };
 
   const handleKindChange = (value: string) => {
     const found = PROVIDER_KIND_OPTIONS.find((o) => o.value === value);
@@ -86,7 +101,19 @@ export function ModelsAndAgentsPanel() {
   };
 
   const handleSaveProvider = async () => {
-    if (!provName().trim() || !provApiKey().trim() || !provModel().trim()) return;
+    if (!provName().trim()) {
+      provFormError.set("请填写服务商名称");
+      return;
+    }
+    if (!provApiKey().trim()) {
+      provFormError.set("请填写 API Key");
+      return;
+    }
+    if (!provModel().trim()) {
+      provFormError.set("请填写默认模型 ID");
+      return;
+    }
+    provFormError.set("");
     savingProvider.set(true);
     const ok = await addModelProvider({
       name: provName().trim(),
@@ -99,78 +126,101 @@ export function ModelsAndAgentsPanel() {
     if (ok) {
       provName.set("");
       provApiKey.set("");
+      provFormError.set("");
       addDialogOpen.set(false);
     }
   };
 
   return (
-    <View class="gap-7">
-      {/* Section 1: Local Coding Agents (`agy` & `codex`) */}
-      <View class="gap-3">
+    <View class="gap-8">
+      {/* Section 1: Local Coding Agents + Their Real Discovered Models */}
+      <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <View class="gap-0.5">
-            <Text class="text-sm font-semibold text-foreground">本机 Coding Agents</Text>
-            <Text class="text-xs text-muted-foreground">
-              直接通过原生协议驱动本机 CLI，完整保留各自工具、沙盒、Skills 与套餐额度
-            </Text>
-          </View>
-          <View class="flex-row items-center gap-1.5">
+          <Text class="text-xs font-medium text-muted-foreground">本机 Coding Agents</Text>
+          <View class="flex-row items-center gap-1">
             <Button
-              variant="outline"
+              variant="ghost"
               size="xs"
+              loading={localAgentsLoading()}
+              class="text-muted-foreground"
+              onPress={() => void refreshLocalAgents(true)}
+            >
+              重新检测
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class="text-muted-foreground"
               onPress={() => {
                 agyPathDraft.set(runtimePaths()?.agy_bin ?? "agy");
                 codexPathDraft.set(runtimePaths()?.codex_bin ?? "codex");
                 editPathsOpen.set(true);
               }}
             >
-              配置路径
-            </Button>
-            <Button
-              variant="outline"
-              size="xs"
-              loading={localAgentsLoading()}
-              onPress={() => void refreshLocalAgents(true)}
-            >
-              重新检测
+              CLI 路径
             </Button>
           </View>
         </View>
 
-        <View class="overflow-hidden rounded-xl bg-surface">
+        <View class="rounded-lg border border-border">
           <Each of={localAgents()} key={(a) => a.runtime}>
             {(agent, idx) => (
               <View>
                 <If when={idx() > 0}>
                   <Separator />
                 </If>
-                <View class="flex-row items-center justify-between px-4 py-3">
-                  <View class="flex-1 gap-1">
-                    <View class="flex-row items-center gap-2">
-                      <View
-                        class={`h-2 w-2 rounded-full ${
-                          agent().available ? "bg-success" : "bg-muted-foreground"
-                        }`}
-                      />
-                      <Text class="text-sm font-medium text-foreground">
-                        {agent().display_name}
-                      </Text>
-                      <If when={Boolean(agent().version)}>
-                        <Badge variant="outline">{agent().version ?? ""}</Badge>
-                      </If>
-                      <If when={Boolean(agent().plan_label)}>
-                        <Badge variant="secondary">{agent().plan_label ?? ""}</Badge>
+                <View class="gap-2 px-4 py-3">
+                  <View class="flex-row items-center justify-between">
+                    <View class="flex-1 gap-0.5">
+                      <View class="flex-row items-center gap-2">
+                        <View
+                          class={`h-1.5 w-1.5 rounded-full ${
+                            agent().available ? "bg-success" : "bg-muted-foreground/40"
+                          }`}
+                        />
+                        <Text class="text-sm font-medium text-foreground">
+                          {agent().display_name}
+                        </Text>
+                        <If when={Boolean(agent().version)}>
+                          <Text class="text-xs text-muted-foreground">
+                            {agent().version ?? ""}
+                          </Text>
+                        </If>
+                      </View>
+                      <If when={!agent().available}>
+                        <Text class="pl-3.5 text-xs text-muted-foreground">
+                          {agent().error ?? agent().install_hint}
+                        </Text>
                       </If>
                     </View>
                     <Text class="text-xs text-muted-foreground">
                       {agent().available
-                        ? `路径：${agent().binary_path} · 已发现 ${agent().models.length} 个模型`
-                        : agent().error ?? agent().install_hint}
+                        ? `${modelFamilies().filter((f) => f.runtime === agent().runtime).length} 个可用模型`
+                        : agent().installed
+                          ? "待登录"
+                          : "未安装"}
                     </Text>
                   </View>
-                  <Badge variant={agent().available ? "secondary" : "outline"}>
-                    {agent().available ? "已就绪" : agent().installed ? "待登录" : "未安装"}
-                  </Badge>
+
+                  <If when={agent().available && agent().models.length > 0}>
+                    <View class="flex-row flex-wrap gap-1.5 pl-3.5">
+                      <Each
+                        of={modelFamilies().filter((f) => f.runtime === agent().runtime)}
+                        key={(f) => f.key}
+                      >
+                        {(fam) => (
+                          <View class="flex-row items-center gap-1 rounded-md bg-surface px-2 py-0.5">
+                            <Text class="font-mono text-xs text-muted-foreground">
+                              {fam().displayName}
+                            </Text>
+                            <If when={fam().supportsFast}>
+                              <Text class="text-[10px] font-semibold text-primary">Fast</Text>
+                            </If>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
                 </View>
               </View>
             )}
@@ -178,33 +228,28 @@ export function ModelsAndAgentsPanel() {
         </View>
       </View>
 
-      {/* Section 2: Model Providers (API Keys / Compatible Gateways) */}
-      <View class="gap-3">
+      {/* Section 2: Model Providers (Optional API Direct) */}
+      <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <View class="gap-0.5">
-            <Text class="text-sm font-semibold text-foreground">模型服务商（API 直连）</Text>
-            <Text class="text-xs text-muted-foreground">
-              配置后可直接在主对话角色选择器中选用，也可用于轻量任务与摘要
-            </Text>
-          </View>
+          <Text class="text-xs font-medium text-muted-foreground">API 模型服务商（可选）</Text>
           <Button
-            variant="default"
+            variant="ghost"
             size="xs"
             icon="plus"
+            class="text-foreground"
             onPress={() => addDialogOpen.set(true)}
           >
-            新增服务商
+            新增
           </Button>
         </View>
 
-        <View class="overflow-hidden rounded-xl bg-surface">
+        <View class="rounded-lg border border-border">
           <If
             when={providers().length > 0}
             else={
-              <View class="items-center gap-2 px-4 py-7">
-                <Text class="text-sm font-medium text-foreground">暂未配置 API 模型服务商</Text>
+              <View class="px-4 py-6">
                 <Text class="text-xs text-muted-foreground">
-                  你可以直接使用本机 AGY / Codex，或添加 OpenAI / Gemini / DeepSeek / 兼容网关随时直连对话。
+                  暂未配置 API 服务商。如需直连 OpenAI / DeepSeek / Anthropic 等 API 模型，可在此添加。
                 </Text>
               </View>
             }
@@ -220,11 +265,12 @@ export function ModelsAndAgentsPanel() {
                     <View class="flex-row items-center justify-between gap-3 px-4 py-3">
                       <View class="flex-1 gap-0.5">
                         <View class="flex-row items-center gap-2">
-                          <View class="h-2 w-2 rounded-full bg-success" />
                           <Text class="text-sm font-medium text-foreground">{prov().name}</Text>
-                          <Badge variant="outline">{prov().default_model}</Badge>
+                          <Text class="font-mono text-xs text-muted-foreground">
+                            {prov().default_model}
+                          </Text>
                         </View>
-                        <Text class="text-xs text-muted-foreground">{prov().base_url}</Text>
+                        <Text class="text-xs text-muted-foreground/80">{prov().base_url}</Text>
                         <If when={Boolean(testRes())}>
                           <Text
                             class={`text-xs ${
@@ -235,18 +281,27 @@ export function ModelsAndAgentsPanel() {
                           </Text>
                         </If>
                       </View>
-                      <View class="flex-row items-center gap-1.5">
+                      <View class="flex-row items-center gap-1">
                         <Button
-                          variant="outline"
+                          variant="ghost"
                           size="xs"
                           loading={testingId() === prov().id}
+                          class="text-muted-foreground"
                           onPress={async () => {
                             testingId.set(prov().id);
                             await testModelProvider(prov().id);
                             testingId.set(null);
                           }}
                         >
-                          测试连接
+                          测试
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          class="text-muted-foreground"
+                          onPress={() => openProviderEditor(prov())}
+                        >
+                          编辑
                         </Button>
                         <Button
                           variant="ghost"
@@ -266,69 +321,17 @@ export function ModelsAndAgentsPanel() {
         </View>
       </View>
 
-      {/* Section 3: Agent Roles / Profiles */}
-      <View class="gap-3">
-        <View class="gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">
-            角色与默认绑定（Agent Profiles）
-          </Text>
-          <Text class="text-xs text-muted-foreground">
-            供主对话切换与 `.agents/skills/` 跨模型编排调用（如 `lila_invoke_agent`）
-          </Text>
-        </View>
-
-        <View class="overflow-hidden rounded-xl bg-surface">
-          <Each of={profiles()} key={(p) => p.id}>
-            {(prof, idx) => (
-              <View>
-                <If when={idx() > 0}>
-                  <Separator />
-                </If>
-                <View class="flex-row items-center justify-between px-4 py-2.5">
-                  <View class="flex-1 gap-0.5">
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-sm font-medium text-foreground">
-                        {prof().display_name}
-                      </Text>
-                      <Badge variant="outline">
-                        {prof().runtime === "agy"
-                          ? "Antigravity"
-                          : prof().runtime === "codex"
-                            ? "Codex"
-                            : "API 服务商"}
-                      </Badge>
-                      <Badge variant="secondary">
-                        {prof().default_access === "read-only"
-                          ? "只读"
-                          : prof().default_access === "workspace"
-                            ? "工作区"
-                            : "完全权限"}
-                      </Badge>
-                    </View>
-                    <Text class="text-xs text-muted-foreground">
-                      {prof().model} · {prof().description}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            )}
-          </Each>
-        </View>
-      </View>
-
       {/* Add Provider Dialog */}
       <Dialog open={addDialogOpen()} onOpenChange={({ open }) => addDialogOpen.set(open)}>
-        <DialogContent class="w-[460px]">
+        <DialogContent class="w-[440px]">
           <DialogHeader>
             <DialogTitle>新增模型服务商</DialogTitle>
-            <DialogDescription>
-              保存后将自动生成对应的直连对话角色，可在主界面输入框直接切换。
-            </DialogDescription>
+            <DialogDescription>保存后可直接在对话区域的模型选择器中使用。</DialogDescription>
           </DialogHeader>
 
           <View class="gap-3 py-2">
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">服务商类型</Text>
+              <Text class="text-xs font-medium text-muted-foreground">类型</Text>
               <Select
                 value={provKind()}
                 items={PROVIDER_KIND_OPTIONS.map((o) => ({ value: o.value, title: o.label }))}
@@ -338,15 +341,15 @@ export function ModelsAndAgentsPanel() {
               />
             </View>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">显示名称</Text>
+              <Text class="text-xs font-medium text-muted-foreground">名称</Text>
               <Input
-                placeholder="例如：DeepSeek / 公司网关"
+                placeholder="例如：DeepSeek"
                 value={provName()}
                 onChange={({ value }) => provName.set(value)}
               />
             </View>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">API Base URL</Text>
+              <Text class="text-xs font-medium text-muted-foreground">Base URL</Text>
               <Input
                 placeholder="https://api.openai.com/v1"
                 value={provBaseUrl()}
@@ -354,7 +357,7 @@ export function ModelsAndAgentsPanel() {
               />
             </View>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">API Key</Text>
+              <Text class="text-xs font-medium text-muted-foreground">API Key</Text>
               <Input
                 masked
                 placeholder="sk-..."
@@ -363,17 +366,20 @@ export function ModelsAndAgentsPanel() {
               />
             </View>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">默认模型 ID</Text>
+              <Text class="text-xs font-medium text-muted-foreground">默认模型</Text>
               <Input
                 placeholder="例如：gpt-4.1 / deepseek-chat"
                 value={provModel()}
                 onChange={({ value }) => provModel.set(value)}
               />
             </View>
+            <If when={provFormError().length > 0}>
+              <Text class="text-xs text-destructive">{provFormError()}</Text>
+            </If>
           </View>
 
           <DialogFooter>
-            <Button variant="outline" onPress={() => addDialogOpen.set(false)}>
+            <Button variant="ghost" onPress={() => addDialogOpen.set(false)}>
               取消
             </Button>
             <Button
@@ -381,7 +387,66 @@ export function ModelsAndAgentsPanel() {
               loading={savingProvider()}
               onPress={() => void handleSaveProvider()}
             >
-              保存服务商
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Provider Dialog */}
+      <Dialog
+        open={Boolean(editingProvider())}
+        onOpenChange={({ open }) => {
+          if (!open) editingProvider.set(null);
+        }}
+      >
+        <DialogContent class="w-[440px]">
+          <DialogHeader>
+            <DialogTitle>编辑模型服务商</DialogTitle>
+            <DialogDescription>留空 API Key 将保持原密钥不变。</DialogDescription>
+          </DialogHeader>
+          <View class="gap-3 py-2">
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">名称</Text>
+              <Input value={editProvName()} onChange={({ value }) => editProvName.set(value)} />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">Base URL</Text>
+              <Input value={editProvUrl()} onChange={({ value }) => editProvUrl.set(value)} />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">默认模型</Text>
+              <Input value={editProvModel()} onChange={({ value }) => editProvModel.set(value)} />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">新 API Key（可选）</Text>
+              <Input
+                masked
+                placeholder="留空保持不变"
+                value={editProvKey()}
+                onChange={({ value }) => editProvKey.set(value)}
+              />
+            </View>
+          </View>
+          <DialogFooter>
+            <Button variant="ghost" onPress={() => editingProvider.set(null)}>
+              取消
+            </Button>
+            <Button
+              variant="default"
+              onPress={async () => {
+                const target = editingProvider();
+                if (!target) return;
+                const ok = await editModelProvider(target.id, {
+                  name: editProvName().trim() || undefined,
+                  base_url: editProvUrl().trim() || undefined,
+                  default_model: editProvModel().trim() || undefined,
+                  api_key: editProvKey().trim() || undefined,
+                });
+                if (ok) editingProvider.set(null);
+              }}
+            >
+              保存
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -389,23 +454,21 @@ export function ModelsAndAgentsPanel() {
 
       {/* Runtime Binary Paths Dialog */}
       <Dialog open={editPathsOpen()} onOpenChange={({ open }) => editPathsOpen.set(open)}>
-        <DialogContent class="w-[440px]">
+        <DialogContent class="w-[420px]">
           <DialogHeader>
-            <DialogTitle>本机 CLI 路径设置</DialogTitle>
-            <DialogDescription>
-              如果 `agy` 或 `codex` 不在默认 PATH 中，可填写完整可执行路径。
-            </DialogDescription>
+            <DialogTitle>CLI 路径</DialogTitle>
+            <DialogDescription>自定义本机可执行文件路径。</DialogDescription>
           </DialogHeader>
           <View class="gap-3 py-2">
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">Antigravity CLI (`agy`)</Text>
+              <Text class="text-xs font-medium text-muted-foreground">agy</Text>
               <Input
                 value={agyPathDraft()}
                 onChange={({ value }) => agyPathDraft.set(value)}
               />
             </View>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-foreground">Codex CLI (`codex`)</Text>
+              <Text class="text-xs font-medium text-muted-foreground">codex</Text>
               <Input
                 value={codexPathDraft()}
                 onChange={({ value }) => codexPathDraft.set(value)}
@@ -413,7 +476,7 @@ export function ModelsAndAgentsPanel() {
             </View>
           </View>
           <DialogFooter>
-            <Button variant="outline" onPress={() => editPathsOpen.set(false)}>
+            <Button variant="ghost" onPress={() => editPathsOpen.set(false)}>
               取消
             </Button>
             <Button
@@ -423,7 +486,7 @@ export function ModelsAndAgentsPanel() {
                 editPathsOpen.set(false);
               }}
             >
-              保存并重测
+              保存
             </Button>
           </DialogFooter>
         </DialogContent>

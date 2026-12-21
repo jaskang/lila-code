@@ -5,6 +5,8 @@ import type {
   ArtifactDiffResponse,
   ArtifactSummary,
   ArtifactVersion,
+  ArtifactVersionSummary,
+  CloneSkillResponse,
   EventEnvelope,
   GateStatus,
   GitDiffResponse,
@@ -17,8 +19,11 @@ import type {
   QuotaSnapshot,
   RuntimeKind,
   RuntimePathsResponse,
+  SkillContentResponse,
   SkillSummary,
   Task,
+  TaskStatus,
+  TranscriptEntry,
   UsageRange,
   UsageSummary,
   WorkerSession,
@@ -26,15 +31,25 @@ import type {
 
 export const CORE_PORT = 47910;
 export const CORE_BASE_URL = `http://127.0.0.1:${CORE_PORT}`;
-export const CORE_TOKEN = "lila-local-dev-token";
+
+let runtimeAuthToken = "";
+
+export function setCoreToken(token: string) {
+  runtimeAuthToken = token;
+}
+
+export function getCoreToken(): string {
+  return runtimeAuthToken;
+}
 
 async function req<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${CORE_TOKEN}`,
-  };
+  const headers: Record<string, string> = {};
+  if (runtimeAuthToken) {
+    headers.Authorization = `Bearer ${runtimeAuthToken}`;
+  }
   let bodyStr: string | undefined;
   if (init.body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -47,7 +62,14 @@ async function req<T>(
   });
   if (!resp.ok) {
     const txt = await resp.text().catch(() => "");
-    throw new Error(`${init.method ?? "GET"} ${path} (${resp.status}): ${txt}`);
+    let msg = txt;
+    try {
+      const parsed = JSON.parse(txt) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg || `${init.method ?? "GET"} ${path} (${resp.status})`);
   }
   return (await resp.json()) as T;
 }
@@ -58,8 +80,10 @@ export const api = {
   createProject: (root_path: string, name?: string) =>
     req<Project>("/v1/projects", {
       method: "POST",
-      body: { root_path, name: name ?? null, default_lead_profile: "neon-architect" },
+      body: { root_path, name: name ?? null, default_lead_profile: null },
     }),
+  deleteProject: (id: string) =>
+    req<{ deleted: string }>(`/v1/projects/${id}`, { method: "DELETE" }),
 
   listTasks: (projectId?: string) =>
     req<Task[]>(projectId ? `/v1/tasks?project_id=${projectId}` : "/v1/tasks"),
@@ -68,37 +92,91 @@ export const api = {
       method: "POST",
       body: { project_id, title, active_skill: active_skill ?? null, goal: null },
     }),
+  updateTask: (
+    taskId: string,
+    patch: { title?: string; status?: TaskStatus; active_skill?: string | null },
+  ) => req<Task>(`/v1/tasks/${taskId}`, { method: "PATCH", body: patch }),
+  deleteTask: (taskId: string) =>
+    req<{ deleted: string }>(`/v1/tasks/${taskId}`, { method: "DELETE" }),
+  getTaskTranscript: (taskId: string, workerId?: string) =>
+    req<TranscriptEntry[]>(
+      workerId
+        ? `/v1/tasks/${taskId}/transcript?worker_id=${encodeURIComponent(workerId)}`
+        : `/v1/tasks/${taskId}/transcript`,
+    ),
 
   listWorkers: (taskId: string) => req<WorkerSession[]>(`/v1/tasks/${taskId}/workers`),
   spawnWorker: (
     taskId: string,
-    profile_id: string,
-    access_level?: AccessLevel,
-    title?: string,
+    opts: {
+      runtime: RuntimeKind;
+      model: string;
+      effort?: string | null;
+      service_tier?: string | null;
+      provider_id?: string | null;
+      profile_id?: string | null;
+      access_level?: AccessLevel;
+      title?: string;
+    },
   ) =>
     req<WorkerSession>(`/v1/tasks/${taskId}/workers`, {
       method: "POST",
       body: {
-        profile_id,
-        title: title ?? null,
+        profile_id: opts.profile_id ?? null,
+        runtime: opts.runtime,
+        provider_id: opts.provider_id ?? null,
+        model: opts.model,
+        effort: opts.effort ?? null,
+        service_tier: opts.service_tier ?? null,
+        mode: null,
+        title: opts.title ?? null,
         parent_worker_id: null,
-        access_level: access_level ?? null,
+        access_level: opts.access_level ?? null,
         resume_native_session_id: null,
         initial_prompt: null,
       },
     }),
-  sendPrompt: (workerId: string, prompt: string, steer = false) =>
+  sendPrompt: (
+    workerId: string,
+    prompt: string,
+    steer = false,
+    overrides?: {
+      model?: string | null;
+      effort?: string | null;
+      service_tier?: string | null;
+    },
+  ) =>
     req<{ status: string }>(`/v1/workers/${workerId}/prompt`, {
       method: "POST",
-      body: { prompt, steer },
+      body: {
+        prompt,
+        steer,
+        model: overrides?.model ?? null,
+        effort: overrides?.effort ?? null,
+        service_tier: overrides?.service_tier ?? null,
+      },
     }),
   interruptWorker: (workerId: string) =>
     req<{ status: string }>(`/v1/workers/${workerId}/interrupt`, {
       method: "POST",
       body: {},
     }),
+  closeWorker: (workerId: string) =>
+    req<{ status: string }>(`/v1/workers/${workerId}/close`, {
+      method: "POST",
+      body: {},
+    }),
 
   listArtifacts: (taskId: string) => req<ArtifactSummary[]>(`/v1/tasks/${taskId}/artifacts`),
+  writeArtifact: (taskId: string, name: string, content: string, author: string, change_summary?: string) =>
+    req<{ summary: ArtifactSummary; version: ArtifactVersion }>(`/v1/tasks/${taskId}/artifacts`, {
+      method: "POST",
+      body: { name, content, author, change_summary: change_summary ?? null },
+    }),
+  listArtifactVersions: (taskId: string, name: string) =>
+    req<ArtifactVersionSummary[]>(
+      `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(name)}/versions`,
+    ),
   readArtifact: (taskId: string, name: string, version?: number) =>
     req<ArtifactVersion>(
       version
@@ -136,6 +214,17 @@ export const api = {
 
   listSkills: (projectId?: string) =>
     req<SkillSummary[]>(projectId ? `/v1/skills?project_id=${projectId}` : "/v1/skills"),
+  readSkill: (name: string, projectId?: string) =>
+    req<SkillContentResponse>(
+      projectId
+        ? `/v1/skills/${encodeURIComponent(name)}?project_id=${encodeURIComponent(projectId)}`
+        : `/v1/skills/${encodeURIComponent(name)}`,
+    ),
+  cloneSkill: (name: string, scope: "user_global" | "repository", project_id?: string | null) =>
+    req<CloneSkillResponse>(`/v1/skills/${encodeURIComponent(name)}/clone`, {
+      method: "POST",
+      body: { scope, project_id: project_id ?? null },
+    }),
   listMcpTools: () => req<{ tools: Array<{ name: string; description: string }> }>("/v1/mcp/tools"),
 
   listProfiles: () => req<AgentProfile[]>("/v1/profiles"),
@@ -161,6 +250,16 @@ export const api = {
     api_key: string;
     default_model: string;
   }) => req<ModelProviderView>("/v1/providers", { method: "POST", body }),
+  updateProvider: (
+    id: string,
+    body: {
+      name?: string;
+      base_url?: string;
+      api_key?: string;
+      default_model?: string;
+      enabled?: boolean;
+    },
+  ) => req<ModelProviderView>(`/v1/providers/${id}`, { method: "PUT", body }),
   deleteProvider: (id: string) =>
     req<{ deleted: string }>(`/v1/providers/${id}`, { method: "DELETE" }),
   testProvider: (id: string) =>
@@ -193,7 +292,8 @@ export function startEventLoop(
     while (!stopped) {
       try {
         const afterSeq = getAfterSeq();
-        const url = `ws://127.0.0.1:${CORE_PORT}/v1/ws?after_seq=${afterSeq}&token=${CORE_TOKEN}`;
+        const tokenParam = encodeURIComponent(runtimeAuthToken);
+        const url = `ws://127.0.0.1:${CORE_PORT}/v1/ws?after_seq=${afterSeq}&token=${tokenParam}`;
         const conn = await wsConnect(url);
         activeConn = conn;
         onConnected();

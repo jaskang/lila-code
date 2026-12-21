@@ -87,6 +87,16 @@ pub struct ModelProviderView {
 pub struct LocalAgentModel {
     pub id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub supports_fast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

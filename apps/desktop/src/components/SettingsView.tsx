@@ -6,20 +6,35 @@ import { ModelsAndAgentsPanel } from "./settings/ModelsAndAgentsPanel";
 import { SkillsAndMcpPanel } from "./settings/SkillsAndMcpPanel";
 import { UsageAndQuotaPanel } from "./settings/UsageAndQuotaPanel";
 
-const TITLES: Record<string, string> = {
-  models: "模型与本地 Agent",
-  usage: "用量与额度",
-  skills: "技能与 MCP",
-  appearance: "外观与通用",
+const META: Record<string, { title: string; subtitle: string }> = {
+  models: {
+    title: "模型与本地 Agent",
+    subtitle: "管理本机 agy / codex 运行环境与可选 API 模型服务商。",
+  },
+  usage: {
+    title: "用量与额度",
+    subtitle: "实时查看订阅剩余周期与本地调用消耗分布。",
+  },
+  skills: {
+    title: "技能与 MCP",
+    subtitle: "浏览与启用 .agents/skills/ 协作流程（优先级：仓库 > 全局 > 内置）。",
+  },
+  appearance: {
+    title: "外观与通用",
+    subtitle: "主题偏好、本地 lila-core 服务连接与数据存储位置。",
+  },
 };
 
 export function SettingsView() {
+  const currentMeta = () => META[settingsTab()] ?? META.models;
+
   return (
     <View class="flex-1 overflow-hidden">
+      {/* Borderless Window Drag Strip */}
       <View
         desktop={{ windowDrag: true }}
-        class="h-12 flex-row items-center gap-2 border-b border-border px-6"
-        style={{ paddingLeft: sidebarOpen() ? 24 : 84 }}
+        class="h-10 flex-row items-center px-4"
+        style={{ paddingLeft: sidebarOpen() ? 16 : 82 }}
       >
         <If when={!sidebarOpen()}>
           <Button
@@ -31,13 +46,17 @@ export function SettingsView() {
             onPress={() => sidebarOpen.set(true)}
           />
         </If>
-        <Text class="text-base font-semibold text-foreground">
-          {TITLES[settingsTab()] ?? "应用设置"}
-        </Text>
       </View>
 
       <Scroll class="flex-1">
-        <View class="mx-auto w-full max-w-[740px] px-6 py-6">
+        <View class="mx-auto w-full max-w-[660px] gap-8 px-8 pb-12 pt-2">
+          <View class="gap-1">
+            <Text class="text-xl font-semibold text-foreground">{currentMeta().title}</Text>
+            <Text class="text-xs leading-relaxed text-muted-foreground">
+              {currentMeta().subtitle}
+            </Text>
+          </View>
+
           <If when={settingsTab() === "models"}>
             <ModelsAndAgentsPanel />
           </If>

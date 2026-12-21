@@ -26,8 +26,69 @@ pub struct CreateTaskRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateTaskRequest {
+    pub title: Option<String>,
+    pub status: Option<crate::TaskStatus>,
+    pub active_skill: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptEntry {
+    pub id: String,
+    pub seq: i64,
+    pub worker_id: String,
+    pub role: String,
+    pub text: String,
+    pub is_thought: bool,
+    pub is_tool: bool,
+    pub is_error: bool,
+    #[serde(default)]
+    pub tool_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactVersionSummary {
+    pub version: i64,
+    pub author: String,
+    pub change_summary: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillContentResponse {
+    pub skill: crate::SkillSummary,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSkillRequest {
+    /// "user_global" or "repository"
+    pub scope: String,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSkillResponse {
+    pub path: String,
+    pub skill: crate::SkillSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnWorkerRequest {
-    pub profile_id: String,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<RuntimeKind>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub service_tier: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
     pub title: Option<String>,
     pub parent_worker_id: Option<String>,
     pub access_level: Option<AccessLevel>,
@@ -39,6 +100,12 @@ pub struct SpawnWorkerRequest {
 pub struct SendPromptRequest {
     pub prompt: String,
     pub steer: Option<bool>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

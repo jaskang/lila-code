@@ -1,10 +1,10 @@
 import { Text, View } from "nsh";
-import { Badge, Button, Separator } from "nsh-longbridge";
+import { Button, Separator } from "nsh-longbridge";
 import { CORE_BASE_URL } from "../../api";
 import {
   applyThemeChoice,
   bootApp,
-  coreBootNote,
+  copyToClipboard,
   coreConnected,
   latestSeq,
   runtimePaths,
@@ -13,90 +13,108 @@ import {
 } from "../../store";
 
 export function AppearancePanel() {
+  const dataDir = () => runtimePaths()?.data_dir ?? "";
+
   return (
-    <View class="gap-7">
-      <View class="gap-3">
-        <View class="gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">外观与主题</Text>
-          <Text class="text-xs text-muted-foreground">
-            基于 Rex Merino 实色设计体系与 Lila 语义色，支持即时切换深浅外观
-          </Text>
-        </View>
+    <View class="gap-8">
+      {/* Appearance */}
+      <View class="gap-2.5">
+        <Text class="text-xs font-medium text-muted-foreground">外观</Text>
 
-        <View class="flex-row items-center justify-between rounded-xl bg-surface px-4 py-3">
-          <View class="gap-0.5">
-            <Text class="text-sm font-medium text-foreground">界面外观</Text>
-            <Text class="text-xs text-muted-foreground">
-              当前主题：Merino（深色 `#0d1117` / 浅色 `#ffffff`）
-            </Text>
-          </View>
-          <View class="flex-row items-center gap-1">
-            {(
-              [
-                ["system", "跟随系统"],
-                ["light", "浅色"],
-                ["dark", "深色"],
-              ] as Array<[ThemeChoice, string]>
-            ).map(([mode, label]) => (
-              <Button
-                variant={themeChoice() === mode ? "default" : "outline"}
-                size="xs"
-                onPress={() => applyThemeChoice(mode)}
-              >
-                {label}
-              </Button>
-            ))}
+        <View class="rounded-lg border border-border">
+          <View class="flex-row items-center justify-between px-4 py-3">
+            <View class="gap-0.5">
+              <Text class="text-sm font-medium text-foreground">主题模式</Text>
+              <Text class="text-xs text-muted-foreground">偏好会自动保存并在下次启动生效</Text>
+            </View>
+            <View class="flex-row items-center gap-0.5 rounded-md bg-surface p-0.5">
+              {(
+                [
+                  ["system", "自动"],
+                  ["light", "浅色"],
+                  ["dark", "深色"],
+                ] as Array<[ThemeChoice, string]>
+              ).map(([mode, label]) => (
+                <Button
+                  variant={themeChoice() === mode ? "secondary" : "ghost"}
+                  size="xs"
+                  class={
+                    themeChoice() === mode
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground"
+                  }
+                  onPress={() => applyThemeChoice(mode)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </View>
           </View>
         </View>
       </View>
 
-      <View class="gap-3">
-        <View class="gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">本地宿主服务（lila-core）</Text>
-          <Text class="text-xs text-muted-foreground">
-            桌面端自动托管本地 Core 进程并通过标准 HTTP + WebSocket 协议通信
-          </Text>
-        </View>
+      {/* Local Core Service */}
+      <View class="gap-2.5">
+        <Text class="text-xs font-medium text-muted-foreground">本地宿主服务与安全</Text>
 
-        <View class="overflow-hidden rounded-xl bg-surface">
+        <View class="rounded-lg border border-border">
           <View class="flex-row items-center justify-between px-4 py-3">
             <View class="gap-0.5">
-              <Text class="text-sm font-medium text-foreground">运行状态</Text>
-              <Text class="text-xs text-muted-foreground">
-                {CORE_BASE_URL} · {coreBootNote()} · 事件序号 #{latestSeq()}
+              <View class="flex-row items-center gap-2">
+                <View
+                  class={`h-1.5 w-1.5 rounded-full ${
+                    coreConnected() ? "bg-success" : "bg-destructive"
+                  }`}
+                />
+                <Text class="text-sm font-medium text-foreground">
+                  lila-core {coreConnected() ? "在线运行中" : "离线"}
+                </Text>
+              </View>
+              <Text class="pl-3.5 font-mono text-xs text-muted-foreground">
+                {CORE_BASE_URL} · 事件序列 #{latestSeq()}
               </Text>
             </View>
-            <View class="flex-row items-center gap-2">
-              <Badge variant={coreConnected() ? "secondary" : "destructive"}>
-                {coreConnected() ? "在线" : "离线"}
-              </Badge>
-              <Button variant="outline" size="xs" onPress={() => void bootApp()}>
-                重连
-              </Button>
-            </View>
+            <Button
+              variant="secondary"
+              size="xs"
+              onPress={() => void bootApp()}
+            >
+              重新连接
+            </Button>
           </View>
+
           <Separator />
-          <View class="flex-row items-center justify-between px-4 py-3">
-            <View class="gap-0.5">
-              <Text class="text-sm font-medium text-foreground">本地数据目录</Text>
+
+          <View class="flex-row items-center justify-between gap-3 px-4 py-3">
+            <View class="flex-1 gap-0.5">
+              <Text class="text-sm font-medium text-foreground">数据与日志目录</Text>
               <Text class="font-mono text-xs text-muted-foreground">
-                {runtimePaths()?.data_dir ?? "—"}
+                {dataDir() || "—"}
               </Text>
             </View>
+            <If when={dataDir().length > 0}>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon="copy"
+                class="text-muted-foreground"
+                onPress={() => void copyToClipboard(dataDir(), "已复制数据目录路径")}
+              >
+                复制
+              </Button>
+            </If>
           </View>
-        </View>
-      </View>
 
-      <View class="gap-3">
-        <View class="flex-row items-center justify-between rounded-xl bg-surface px-4 py-3">
-          <View class="gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm font-medium text-foreground">手机端远程控制与审批</Text>
-              <Badge variant="outline">二期规划</Badge>
+          <Separator />
+
+          <View class="flex-row items-center justify-between px-4 py-3">
+            <View class="gap-0.5">
+              <Text class="text-sm font-medium text-foreground">本地鉴权保护</Text>
+              <Text class="text-xs text-muted-foreground">
+                已启用本机随机 256-bit 密钥（auth.token）与回环 CORS 白名单
+              </Text>
             </View>
-            <Text class="text-xs text-muted-foreground">
-              底层已具备 `seq` 增量事件同步、Bearer 鉴权与幂等 Human Gate，二期将开放扫码配对与 NSH iOS/Android 客户端接入。
-            </Text>
+            <Text class="text-xs font-medium text-success">已保护</Text>
           </View>
         </View>
       </View>

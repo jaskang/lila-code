@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use lila_protocol::{McpToolCallRequest, McpToolCallResponse};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing::warn;
 
 pub async fn run_mcp_bridge(
     core_url: String,
@@ -9,7 +12,9 @@ pub async fn run_mcp_bridge(
     task_id: String,
     worker_id: Option<String>,
 ) -> Result<()> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()?;
     let base = core_url.trim_end_matches('/').to_string();
 
     let stdin = tokio::io::stdin();
@@ -61,7 +66,13 @@ pub async fn run_mcp_bridge(
             "prompts/list" => ok_resp(req_id, json!({ "prompts": [] })),
             "tools/list" => {
                 let url = format!("{base}/v1/mcp/tools");
-                match client.get(&url).bearer_auth(&token).send().await {
+                match client
+                    .get(&url)
+                    .bearer_auth(&token)
+                    .timeout(Duration::from_secs(30))
+                    .send()
+                    .await
+                {
                     Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
                         Ok(body) => ok_resp(req_id, body),
                         Err(err) => err_resp(req_id, -32603, &format!("decode tools/list: {err}")),
@@ -71,7 +82,10 @@ pub async fn run_mcp_bridge(
                         -32603,
                         &format!("core tools/list returned HTTP {}", resp.status()),
                     ),
-                    Err(err) => err_resp(req_id, -32603, &format!("core unreachable: {err}")),
+                    Err(err) => {
+                        warn!("mcp-bridge tools/list error: {err}");
+                        err_resp(req_id, -32603, &format!("core unreachable: {err}"))
+                    }
                 }
             }
             "tools/call" => {
@@ -85,13 +99,15 @@ pub async fn run_mcp_bridge(
                 let payload = McpToolCallRequest {
                     task_id: task_id.clone(),
                     caller_worker_id: worker_id.clone(),
-                    name,
+                    name: name.clone(),
                     arguments,
                 };
                 let url = format!("{base}/v1/mcp/tools/call");
+                // Long timeout to allow human review gates and delegated subagents to complete
                 match client
                     .post(&url)
                     .bearer_auth(&token)
+                    .timeout(Duration::from_secs(3600))
                     .json(&payload)
                     .send()
                     .await
@@ -111,7 +127,10 @@ pub async fn run_mcp_bridge(
                         -32603,
                         &format!("core tools/call returned HTTP {}", resp.status()),
                     ),
-                    Err(err) => err_resp(req_id, -32603, &format!("core unreachable: {err}")),
+                    Err(err) => {
+                        warn!(tool = %name, "mcp-bridge tools/call error: {err}");
+                        err_resp(req_id, -32603, &format!("core unreachable: {err}"))
+                    }
                 }
             }
             other => err_resp(req_id, -32601, &format!("method not found: {other}")),

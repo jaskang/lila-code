@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1c1e2a" />
+      <stop offset="100%" stop-color="#111218" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#808cf8" />
+      <stop offset="100%" stop-color="#5e6ad2" />
+    </linearGradient>
+    <linearGradient id="accentSoft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a5b4fc" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#6e7bf2" stop-opacity="0.72" />
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)" />
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="8" />
+  <!-- Interlocking multi-agent orchestration nodes forming a geometric 'L' -->
+  <rect x="272" y="256" width="144" height="512" rx="72" fill="url(#accent)" />
+  <rect x="272" y="624" width="480" height="144" rx="72" fill="url(#accent)" />
+  <circle cx="680" cy="344" r="88" fill="url(#accentSoft)" />
+  <circle cx="512" cy="492" r="56" fill="#ffffff" fill-opacity="0.9" />
+  <path d="M416 344 H584" stroke="#a5b4fc" stroke-opacity="0.45" stroke-width="24" stroke-linecap="round" />
+  <path d="M556 452 L624 396" stroke="#a5b4fc" stroke-opacity="0.55" stroke-width="20" stroke-linecap="round" />
+</svg>

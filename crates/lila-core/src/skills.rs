@@ -31,6 +31,53 @@ impl SkillRegistry {
         list.sort_by(|a, b| a.name.cmp(&b.name));
         list
     }
+
+    /// Resolves a skill by name (matching Repository > UserGlobal > BuiltIn precedence)
+    /// and returns both its summary and full Markdown instructions.
+    pub fn read_skill(&self, repo_root: Option<&Path>, name: &str) -> Option<(SkillSummary, String)> {
+        let normalized = name.trim().trim_start_matches('/');
+        let summary = self
+            .discover(repo_root)
+            .into_iter()
+            .find(|s| s.name == normalized)?;
+        let raw = std::fs::read_to_string(&summary.path).ok()?;
+        Some((summary, strip_frontmatter(&raw)))
+    }
+
+    pub fn read_skill_raw(
+        &self,
+        repo_root: Option<&Path>,
+        name: &str,
+    ) -> Option<(SkillSummary, String)> {
+        let normalized = name.trim().trim_start_matches('/');
+        let summary = self
+            .discover(repo_root)
+            .into_iter()
+            .find(|s| s.name == normalized)?;
+        let raw = std::fs::read_to_string(&summary.path).ok()?;
+        Some((summary, raw))
+    }
+}
+
+fn strip_frontmatter(content: &str) -> String {
+    let mut lines = content.lines();
+    if lines.next().map(str::trim) == Some("---") {
+        let mut rest = Vec::new();
+        let mut closed = false;
+        for line in lines {
+            if !closed {
+                if line.trim() == "---" {
+                    closed = true;
+                }
+                continue;
+            }
+            rest.push(line);
+        }
+        if closed {
+            return rest.join("\n").trim().to_string();
+        }
+    }
+    content.trim().to_string()
 }
 
 fn scan_dir(dir: &Path, scope: SkillScope, out: &mut HashMap<String, SkillSummary>) {

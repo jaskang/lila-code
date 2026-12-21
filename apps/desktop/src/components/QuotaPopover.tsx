@@ -1,12 +1,11 @@
 import { computed, Text, View } from "nsh";
-import { Badge, Button, Popover, Progress, Separator } from "nsh-longbridge";
+import { Button, Popover, Progress, Separator } from "nsh-longbridge";
 import {
   appMode,
-  profiles,
   quota,
   quotaLoading,
   refreshQuota,
-  selectedComposerProfileId,
+  selectedModelOption,
   settingsTab,
 } from "../store";
 import type { QuotaBucket } from "../types";
@@ -40,7 +39,7 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
         ? "text-warning"
         : "text-foreground";
   const barClass = () =>
-    pct() <= 5 ? "bg-destructive" : pct() <= 20 ? "bg-warning" : "bg-primary";
+    pct() <= 5 ? "bg-destructive" : pct() <= 20 ? "bg-warning" : "bg-foreground/70";
   const resetText = () => formatResetCountdown(props.bucket().reset_time);
 
   return (
@@ -49,12 +48,14 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
         <Text class="text-xs text-muted-foreground">
           {windowLabel(props.bucket().window)}
         </Text>
-        <Text class={`text-xs font-medium ${toneClass()}`}>剩余 {pct()}%</Text>
+        <View class="flex-row items-center gap-2">
+          <If when={resetText().length > 0}>
+            <Text class="text-xs text-muted-foreground/70">{resetText()}</Text>
+          </If>
+          <Text class={`text-xs font-medium ${toneClass()}`}>{pct()}%</Text>
+        </View>
       </View>
-      <Progress value={pct()} trackClass="h-1.5" indicatorClass={barClass()} />
-      <If when={resetText().length > 0}>
-        <Text class="text-xs text-muted-foreground/75">{resetText()}</Text>
-      </If>
+      <Progress value={pct()} trackClass="h-1" indicatorClass={barClass()} />
     </View>
   );
 }
@@ -63,8 +64,8 @@ export function QuotaPopover() {
   const summaryLabel = computed(() => {
     const q = quota();
     if (!q) return "额度";
-    const activeProfile = profiles().find((p) => p.id === selectedComposerProfileId());
-    if (activeProfile?.runtime === "codex" && q.codex.available) {
+    const activeModel = selectedModelOption();
+    if (activeModel?.runtime === "codex" && q.codex.available) {
       const b = q.codex.groups[0]?.buckets[0];
       if (b) return `Codex ${Math.round(b.remaining_fraction * 100)}%`;
     }
@@ -89,7 +90,6 @@ export function QuotaPopover() {
         <Button
           variant="ghost"
           size="xs"
-          icon="activity"
           loading={quotaLoading()}
           class="text-muted-foreground"
         >
@@ -97,29 +97,29 @@ export function QuotaPopover() {
         </Button>
       }
     >
-      <View class="w-72 gap-3 p-1">
+      <View class="w-[272px] gap-3.5 p-1">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-semibold text-foreground">套餐与共享额度</Text>
+          <Text class="text-xs font-medium text-foreground">额度周期</Text>
           <Button
             variant="ghost"
             size="xs"
-            icon="loader-circle"
             loading={quotaLoading()}
+            class="text-muted-foreground"
             onPress={() => void refreshQuota(true)}
           >
             刷新
           </Button>
         </View>
 
-        <View class="gap-2 rounded-lg bg-surface p-2.5">
+        <View class="gap-2">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-medium text-foreground">Antigravity (agy)</Text>
-            <Badge variant={quota()?.agy.available ? "secondary" : "outline"}>
-              {quota()?.agy.available ? "已连接" : "未就绪"}
-            </Badge>
+            <Text class="text-xs font-medium text-foreground">Antigravity</Text>
+            <If when={!quota()?.agy.available}>
+              <Text class="text-xs text-muted-foreground">未就绪</Text>
+            </If>
           </View>
           <If when={Boolean(quota()?.agy.available)}>
-            <View class="gap-2">
+            <View class="gap-2.5">
               <Each of={quota()?.agy.groups[0]?.buckets ?? []} key={(b) => b.id}>
                 {(b) => <QuotaMeterRow bucket={b} />}
               </Each>
@@ -127,15 +127,17 @@ export function QuotaPopover() {
           </If>
         </View>
 
-        <View class="gap-2 rounded-lg bg-surface p-2.5">
+        <Separator />
+
+        <View class="gap-2">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-medium text-foreground">Codex CLI</Text>
-            <Badge variant={quota()?.codex.available ? "secondary" : "outline"}>
-              {quota()?.codex.plan_label ?? (quota()?.codex.available ? "已连接" : "未就绪")}
-            </Badge>
+            <Text class="text-xs font-medium text-foreground">Codex</Text>
+            <Text class="text-xs text-muted-foreground">
+              {quota()?.codex.plan_label ?? (quota()?.codex.available ? "" : "未就绪")}
+            </Text>
           </View>
           <If when={Boolean(quota()?.codex.available)}>
-            <View class="gap-2">
+            <View class="gap-2.5">
               <Each of={quota()?.codex.groups[0]?.buckets ?? []} key={(b) => b.id}>
                 {(b) => <QuotaMeterRow bucket={b} />}
               </Each>
@@ -148,13 +150,14 @@ export function QuotaPopover() {
         <Button
           variant="ghost"
           size="xs"
+          class="justify-between text-muted-foreground"
           iconEnd="arrow-right"
           onPress={() => {
             settingsTab.set("usage");
             appMode.set("settings");
           }}
         >
-          查看完整用量与统计
+          完整用量统计
         </Button>
       </View>
     </Popover>

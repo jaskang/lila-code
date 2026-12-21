@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -11,17 +12,29 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::runtime::jsonrpc::{IncomingMessage, JsonRpcProcess};
-use crate::runtime::{ApprovalDecision, RuntimeEvent, RuntimeSession, SessionLaunchSpec};
+use crate::runtime::{
+    ApprovalDecision, PromptOverrides, RuntimeEvent, RuntimeSession, SessionLaunchSpec,
+};
+
+const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(45);
+
+#[derive(Debug, Clone)]
+pub(crate) struct AcpOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
 
 struct PendingAcpApproval {
     rpc_id: Value,
-    allow_option_id: Option<String>,
-    reject_option_id: Option<String>,
+    options: Vec<AcpOption>,
 }
 
 pub struct AgyAcpSession {
     rpc: Arc<JsonRpcProcess>,
     session_id: String,
+    model: Arc<Mutex<String>>,
+    event_tx: mpsc::UnboundedSender<RuntimeEvent>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingAcpApproval>>>,
 }
 
@@ -33,7 +46,10 @@ impl AgyAcpSession {
     ) -> Result<Arc<Self>> {
         let mut cmd = Command::new(agy_bin);
         cmd.args(["acp", "--stdio"]);
-        if matches!(spec.access_level, AccessLevel::ReadOnly | AccessLevel::Workspace) {
+        if matches!(
+            spec.access_level,
+            AccessLevel::ReadOnly | AccessLevel::Workspace
+        ) {
             cmd.arg("--sandbox");
         }
 
@@ -41,16 +57,17 @@ impl AgyAcpSession {
             .with_context(|| format!("failed to launch `{agy_bin} acp --stdio`"))?;
 
         let _init = rpc
-            .request(
+            .request_with_timeout(
                 "initialize",
                 json!({
                     "protocolVersion": 1,
-                    "clientInfo": { "name": "lila-code", "version": "0.1.0" },
+                    "clientInfo": { "name": "lila-code", "version": env!("CARGO_PKG_VERSION") },
                     "clientCapabilities": {
                         "fs": { "readTextFile": false, "writeTextFile": false },
                         "terminal": false
                     }
                 }),
+                CONTROL_RPC_TIMEOUT,
             )
             .await
             .context("agy acp initialize handshake failed")?;
@@ -90,9 +107,15 @@ impl AgyAcpSession {
             if !meta.is_empty() {
                 params["_meta"] = Value::Object(meta);
             }
-            match rpc.request("session/resume", params.clone()).await {
+            match rpc
+                .request_with_timeout("session/resume", params.clone(), CONTROL_RPC_TIMEOUT)
+                .await
+            {
                 Ok(v) => v,
-                Err(_) => rpc.request("session/load", params).await?,
+                Err(_) => rpc
+                    .request_with_timeout("session/load", params, CONTROL_RPC_TIMEOUT)
+                    .await
+                    .context("agy acp session/resume and session/load both failed")?,
             }
         } else {
             let mut params = json!({
@@ -102,7 +125,7 @@ impl AgyAcpSession {
             if !meta.is_empty() {
                 params["_meta"] = Value::Object(meta);
             }
-            rpc.request("session/new", params)
+            rpc.request_with_timeout("session/new", params, CONTROL_RPC_TIMEOUT)
                 .await
                 .context("agy acp session/new failed")?
         };
@@ -114,14 +137,18 @@ impl AgyAcpSession {
             .or(spec.resume_native_session_id.clone())
             .ok_or_else(|| anyhow!("agy acp response missing sessionId"))?;
 
-        // Best-effort model & mode alignment
+        // Best-effort model & mode alignment (warn on failure instead of silently dropping)
         if !spec.model.is_empty() {
-            let _ = rpc
-                .request(
+            if let Err(err) = rpc
+                .request_with_timeout(
                     "session/set_model",
                     json!({ "sessionId": session_id, "modelId": spec.model }),
+                    CONTROL_RPC_TIMEOUT,
                 )
-                .await;
+                .await
+            {
+                warn!(model = %spec.model, "agy session/set_model warning: {err}");
+            }
         }
         let target_mode = match spec.access_level {
             AccessLevel::ReadOnly => Some("plan"),
@@ -129,12 +156,16 @@ impl AgyAcpSession {
             AccessLevel::Full => Some("auto"),
         };
         if let Some(mode_id) = target_mode {
-            let _ = rpc
-                .request(
+            if let Err(err) = rpc
+                .request_with_timeout(
                     "session/set_mode",
                     json!({ "sessionId": session_id, "modeId": mode_id }),
+                    CONTROL_RPC_TIMEOUT,
                 )
-                .await;
+                .await
+            {
+                warn!(mode = %mode_id, "agy session/set_mode warning: {err}");
+            }
         }
 
         let pending_approvals: Arc<Mutex<HashMap<String, PendingAcpApproval>>> =
@@ -143,20 +174,23 @@ impl AgyAcpSession {
         let rpc_bg = Arc::clone(&rpc);
         let approvals_bg = Arc::clone(&pending_approvals);
         let access_level = spec.access_level;
+        let event_tx_bg = event_tx.clone();
 
         tokio::spawn(async move {
             while let Some(msg) = incoming.recv().await {
                 match msg {
                     IncomingMessage::Notification { method, params } => {
                         if method == "session/update" {
-                            handle_acp_update(&params, &event_tx);
+                            handle_acp_update(&params, &event_tx_bg);
                         } else {
                             debug!("unhandled agy acp notification: {method}");
                         }
                     }
                     IncomingMessage::ServerRequest { id, method, params } => {
                         if method == "session/request_permission" {
-                            let (allow_opt, reject_opt, labels) = extract_acp_options(&params);
+                            let options = extract_acp_options(&params);
+                            let labels: Vec<String> =
+                                options.iter().map(|o| o.name.clone()).collect();
                             let title = params
                                 .pointer("/toolCall/title")
                                 .and_then(Value::as_str)
@@ -171,9 +205,10 @@ impl AgyAcpSession {
                             if access_level == AccessLevel::ReadOnly
                                 && matches!(kind, "edit" | "delete" | "execute" | "move")
                             {
-                                let outcome = reject_opt
-                                    .map(|oid| json!({ "outcome": { "outcome": "selected", "optionId": oid } }))
-                                    .unwrap_or_else(|| json!({ "outcome": { "outcome": "cancelled" } }));
+                                let outcome = resolve_acp_outcome(
+                                    &options,
+                                    &ApprovalDecision::Reject { reason: None },
+                                );
                                 let _ = rpc_bg.respond(id, outcome).await;
                                 continue;
                             }
@@ -183,12 +218,11 @@ impl AgyAcpSession {
                                 req_id.clone(),
                                 PendingAcpApproval {
                                     rpc_id: id,
-                                    allow_option_id: allow_opt,
-                                    reject_option_id: reject_opt,
+                                    options,
                                 },
                             );
 
-                            let _ = event_tx.send(RuntimeEvent::ApprovalRequested {
+                            let _ = event_tx_bg.send(RuntimeEvent::ApprovalRequested {
                                 request_id: req_id,
                                 title,
                                 summary: format!("AGY requests `{kind}` tool permission"),
@@ -206,10 +240,12 @@ impl AgyAcpSession {
                                 .await;
                         }
                     }
-                    IncomingMessage::Closed => {
-                        let _ = event_tx.send(RuntimeEvent::Exited {
-                            reason: "agy acp process exited".into(),
-                        });
+                    IncomingMessage::Closed { stderr_tail } => {
+                        let reason = match stderr_tail {
+                            Some(tail) => format!("agy acp process exited ({tail})"),
+                            None => "agy acp process exited".into(),
+                        };
+                        let _ = event_tx_bg.send(RuntimeEvent::Exited { reason });
                         break;
                     }
                 }
@@ -219,6 +255,8 @@ impl AgyAcpSession {
         Ok(Arc::new(Self {
             rpc,
             session_id,
+            model: Arc::new(Mutex::new(spec.model)),
+            event_tx,
             pending_approvals,
         }))
     }
@@ -272,29 +310,62 @@ fn handle_acp_update(params: &Value, tx: &mpsc::UnboundedSender<RuntimeEvent>) {
     }
 }
 
-fn extract_acp_options(params: &Value) -> (Option<String>, Option<String>, Vec<String>) {
-    let mut allow = None;
-    let mut reject = None;
-    let mut labels = Vec::new();
+pub(crate) fn extract_acp_options(params: &Value) -> Vec<AcpOption> {
+    let mut out = Vec::new();
     if let Some(opts) = params.get("options").and_then(Value::as_array) {
         for opt in opts {
-            let id = opt.get("optionId").and_then(Value::as_str).map(ToString::to_string);
-            let kind = opt.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let Some(id) = opt.get("optionId").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = opt
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             let name = opt
                 .get("name")
                 .and_then(Value::as_str)
-                .unwrap_or(kind)
+                .unwrap_or(&kind)
                 .to_string();
-            labels.push(name);
-            if allow.is_none() && kind.starts_with("allow") {
-                allow = id.clone();
+            out.push(AcpOption {
+                option_id: id.to_string(),
+                name,
+                kind,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn resolve_acp_outcome(options: &[AcpOption], decision: &ApprovalDecision) -> Value {
+    match decision {
+        ApprovalDecision::Approve { option_id, .. } => {
+            let matched = option_id.as_deref().and_then(|chosen| {
+                options
+                    .iter()
+                    .find(|o| o.option_id == chosen || o.name.eq_ignore_ascii_case(chosen))
+                    .map(|o| o.option_id.clone())
+            });
+            let fallback = options
+                .iter()
+                .find(|o| o.kind.starts_with("allow"))
+                .map(|o| o.option_id.clone());
+            match matched.or(fallback) {
+                Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+                None => json!({ "outcome": { "outcome": "cancelled" } }),
             }
-            if reject.is_none() && kind.starts_with("reject") {
-                reject = id;
+        }
+        ApprovalDecision::Reject { .. } => {
+            let reject = options
+                .iter()
+                .find(|o| o.kind.starts_with("reject"))
+                .map(|o| o.option_id.clone());
+            match reject {
+                Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+                None => json!({ "outcome": { "outcome": "cancelled" } }),
             }
         }
     }
-    (allow, reject, labels)
 }
 
 #[async_trait]
@@ -303,7 +374,32 @@ impl RuntimeSession for AgyAcpSession {
         self.session_id.clone()
     }
 
-    async fn send_prompt(&self, prompt: &str, _steer: bool) -> Result<()> {
+    async fn send_prompt(
+        &self,
+        prompt: &str,
+        _steer: bool,
+        overrides: PromptOverrides,
+    ) -> Result<()> {
+        if let Some(next_model) = overrides.model.filter(|m| !m.trim().is_empty()) {
+            let mut cur = self.model.lock().await;
+            if *cur != next_model {
+                if let Err(err) = self
+                    .rpc
+                    .request_with_timeout(
+                        "session/set_model",
+                        json!({ "sessionId": self.session_id, "modelId": next_model }),
+                        CONTROL_RPC_TIMEOUT,
+                    )
+                    .await
+                {
+                    warn!(model = %next_model, "agy session/set_model override warning: {err}");
+                } else {
+                    *cur = next_model;
+                }
+            }
+        }
+        let active_model = self.model.lock().await.clone();
+        let started = Instant::now();
         let resp = self
             .rpc
             .request(
@@ -315,6 +411,33 @@ impl RuntimeSession for AgyAcpSession {
             )
             .await?;
         debug!("agy acp session/prompt completed: {resp}");
+
+        let in_tok = resp
+            .pointer("/usage/inputTokens")
+            .or_else(|| resp.pointer("/usage/input_tokens"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let out_tok = resp
+            .pointer("/usage/outputTokens")
+            .or_else(|| resp.pointer("/usage/output_tokens"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let stop_reason = resp
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .unwrap_or("completed")
+            .to_string();
+
+        let _ = self.event_tx.send(RuntimeEvent::UsageRecorded {
+            source_label: "agy".to_string(),
+            model: active_model,
+            input_tokens: in_tok,
+            output_tokens: out_tok,
+            latency_ms: started.elapsed().as_millis() as i64,
+        });
+        let _ = self.event_tx.send(RuntimeEvent::TurnCompleted {
+            summary: Some(stop_reason),
+        });
         Ok(())
     }
 
@@ -332,29 +455,58 @@ impl RuntimeSession for AgyAcpSession {
             .remove(request_id)
             .ok_or_else(|| anyhow!("unknown agy approval request_id: {request_id}"))?;
 
-        let outcome = match decision {
-            ApprovalDecision::Approve { option_id } => {
-                let oid = option_id.or(pending.allow_option_id);
-                match oid {
-                    Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-                    None => json!({ "outcome": { "outcome": "cancelled" } }),
-                }
-            }
-            ApprovalDecision::Reject { .. } => match pending.reject_option_id {
-                Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-                None => json!({ "outcome": { "outcome": "cancelled" } }),
-            },
-        };
-
+        let outcome = resolve_acp_outcome(&pending.options, &decision);
         self.rpc.respond(pending.rpc_id, outcome).await
     }
 
     async fn close(&self) -> Result<()> {
         let _ = self
             .rpc
-            .request("session/close", json!({ "sessionId": self.session_id }))
+            .request_with_timeout(
+                "session/close",
+                json!({ "sessionId": self.session_id }),
+                Duration::from_secs(5),
+            )
             .await;
         self.rpc.terminate().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_display_label_to_acp_option_id() {
+        let params = json!({
+            "options": [
+                { "optionId": "allow_once_1", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "allow_always_2", "name": "Always allow", "kind": "allow_always" },
+                { "optionId": "reject_once_3", "name": "Reject", "kind": "reject_once" }
+            ]
+        });
+        let opts = extract_acp_options(&params);
+        let out = resolve_acp_outcome(
+            &opts,
+            &ApprovalDecision::Approve {
+                option_id: Some("Always allow".into()),
+                comment: None,
+            },
+        );
+        assert_eq!(out["outcome"]["optionId"], "allow_always_2");
+
+        // Unknown UI label falls back cleanly to first allow optionId
+        let fallback = resolve_acp_outcome(
+            &opts,
+            &ApprovalDecision::Approve {
+                option_id: Some("批准继续".into()),
+                comment: None,
+            },
+        );
+        assert_eq!(fallback["outcome"]["optionId"], "allow_once_1");
+
+        let rej = resolve_acp_outcome(&opts, &ApprovalDecision::Reject { reason: None });
+        assert_eq!(rej["outcome"]["optionId"], "reject_once_3");
     }
 }

@@ -51,6 +51,11 @@ pub enum CoreEvent {
         status: String,
         detail: Value,
     },
+    WorkerError {
+        task_id: String,
+        worker_id: String,
+        message: String,
+    },
     WorkerTurnCompleted {
         task_id: String,
         worker_id: String,

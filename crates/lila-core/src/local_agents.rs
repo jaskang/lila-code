@@ -75,6 +75,11 @@ async fn probe_agy_models(bin: &str) -> Vec<LocalAgentModel> {
             models.push(LocalAgentModel {
                 id: id.trim().to_string(),
                 display_name: display.trim().to_string(),
+                description: None,
+                supported_efforts: vec![],
+                default_effort: None,
+                supports_fast: false,
+                fast_service_tier: None,
             });
         }
     }
@@ -199,14 +204,85 @@ async fn probe_codex_models_and_plan(bin: &str) -> anyhow::Result<(Vec<LocalAgen
             Some(2) => {
                 if let Some(arr) = msg.pointer("/result/data").and_then(Value::as_array) {
                     for item in arr {
+                        if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
                         if let Some(id) = item.get("id").and_then(Value::as_str) {
                             let display = item
                                 .get("displayName")
                                 .and_then(Value::as_str)
                                 .unwrap_or(id);
+                            let description = item
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+                            let supported_efforts: Vec<String> = item
+                                .get("supportedReasoningEfforts")
+                                .and_then(Value::as_array)
+                                .map(|list| {
+                                    list.iter()
+                                        .filter_map(|e| {
+                                            e.get("reasoningEffort")
+                                                .and_then(Value::as_str)
+                                                .map(ToString::to_string)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let default_effort = item
+                                .get("defaultReasoningEffort")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let fast_tier_from_service = item
+                                .get("serviceTiers")
+                                .and_then(Value::as_array)
+                                .and_then(|tiers| {
+                                    tiers.iter().find_map(|t| {
+                                        let tid = t.get("id").and_then(Value::as_str)?;
+                                        let name = t
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default();
+                                        if name.eq_ignore_ascii_case("fast")
+                                            || tid.eq_ignore_ascii_case("priority")
+                                            || tid.eq_ignore_ascii_case("fast")
+                                        {
+                                            Some(tid.to_string())
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                });
+                            let has_additional_fast = item
+                                .get("additionalSpeedTiers")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter().any(|v| {
+                                        v.as_str()
+                                            .map(|s| s.eq_ignore_ascii_case("fast"))
+                                            .unwrap_or(false)
+                                    })
+                                })
+                                .unwrap_or(false);
+                            let supports_fast =
+                                fast_tier_from_service.is_some() || has_additional_fast;
+                            let fast_service_tier = fast_tier_from_service.or_else(|| {
+                                if has_additional_fast {
+                                    Some("priority".to_string())
+                                } else {
+                                    None
+                                }
+                            });
                             models.push(LocalAgentModel {
                                 id: id.to_string(),
                                 display_name: display.to_string(),
+                                description,
+                                supported_efforts,
+                                default_effort,
+                                supports_fast,
+                                fast_service_tier,
                             });
                         }
                     }

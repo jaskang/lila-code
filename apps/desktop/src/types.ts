@@ -53,6 +53,11 @@ export interface ProviderTestResult {
 export interface LocalAgentModel {
   id: string;
   display_name: string;
+  description?: string | null;
+  supported_efforts?: string[];
+  default_effort?: string | null;
+  supports_fast?: boolean;
+  fast_service_tier?: string | null;
 }
 
 export interface LocalAgentStatus {
@@ -139,6 +144,13 @@ export interface ArtifactVersion {
   created_at: string;
 }
 
+export interface ArtifactVersionSummary {
+  version: number;
+  author: string;
+  change_summary?: string | null;
+  created_at: string;
+}
+
 export interface ArtifactDiffResponse {
   name: string;
   from_version: number;
@@ -168,6 +180,16 @@ export interface SkillSummary {
   description: string;
   scope: "repository" | "user_global" | "built_in";
   path: string;
+}
+
+export interface SkillContentResponse {
+  skill: SkillSummary;
+  content: string;
+}
+
+export interface CloneSkillResponse {
+  path: string;
+  skill: SkillSummary;
 }
 
 export interface QuotaBucket {
@@ -238,10 +260,54 @@ export interface EventEnvelope {
   payload: Record<string, unknown> & { type: string };
 }
 
+export interface TranscriptEntry {
+  id: string;
+  seq: number;
+  worker_id: string;
+  role: string;
+  text: string;
+  is_thought: boolean;
+  is_tool: boolean;
+  is_error: boolean;
+  tool_detail?: string | null;
+}
+
+export interface ModelFamily {
+  key: string;
+  runtime: RuntimeKind;
+  displayName: string;
+  description?: string | null;
+  groupLabel: string;
+  providerId?: string | null;
+  efforts: string[];
+  defaultEffort: string | null;
+  effortToModelId: Record<string, string>;
+  baseModelId: string;
+  supportsFast: boolean;
+  fastServiceTier?: string | null;
+}
+
+export interface ModelOption {
+  key: string;
+  familyKey: string;
+  runtime: RuntimeKind;
+  model: string;
+  displayName: string;
+  baseDisplayName: string;
+  effort: string | null;
+  fastMode: boolean;
+  serviceTier: string | null;
+  groupLabel: string;
+  providerId?: string | null;
+}
+
 export interface StreamEntry {
   id: string;
+  seq?: number;
   role: string;
   text: string;
   isThought: boolean;
   isTool: boolean;
+  isError?: boolean;
+  toolDetail?: string | null;
 }

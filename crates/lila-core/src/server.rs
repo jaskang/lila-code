@@ -1,22 +1,23 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path, Query, Request, State, WebSocketUpgrade};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use lila_protocol::{
-    CreateGateRequest, CreateProjectRequest, CreateProviderRequest, CreateTaskRequest,
-    McpToolCallRequest, ResolveGateRequest, RuntimePathsRequest, SendPromptRequest,
-    SpawnWorkerRequest, UpdateProviderRequest, UpdateWhiteboardRequest, UpsertProfileRequest,
-    UsageRange, WriteArtifactRequest,
+    CloneSkillRequest, CreateGateRequest, CreateProjectRequest, CreateProviderRequest,
+    CreateTaskRequest, McpToolCallRequest, ResolveGateRequest, RuntimePathsRequest,
+    SendPromptRequest, SpawnWorkerRequest, UpdateProviderRequest, UpdateTaskRequest,
+    UpdateWhiteboardRequest, UpsertProfileRequest, UsageRange, WriteArtifactRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::mcp;
 use crate::service::CoreService;
@@ -46,9 +47,16 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
         .route("/usage", get(get_usage))
         .route("/quota", get(get_quota))
         .route("/skills", get(list_skills))
+        .route("/skills/{name}", get(read_skill))
+        .route("/skills/{name}/clone", post(clone_skill))
         .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{project_id}", delete(delete_project))
         .route("/tasks", get(list_tasks).post(create_task))
-        .route("/tasks/{task_id}", get(get_task))
+        .route(
+            "/tasks/{task_id}",
+            get(get_task).patch(update_task).delete(delete_task),
+        )
+        .route("/tasks/{task_id}/transcript", get(get_task_transcript))
         .route("/tasks/{task_id}/whiteboard", put(update_whiteboard))
         .route("/tasks/{task_id}/diff", get(task_git_diff))
         .route(
@@ -63,6 +71,10 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
             get(list_artifacts).post(write_artifact),
         )
         .route("/tasks/{task_id}/artifacts/{name}", get(read_artifact))
+        .route(
+            "/tasks/{task_id}/artifacts/{name}/versions",
+            get(list_artifact_versions),
+        )
         .route("/tasks/{task_id}/artifacts/{name}/diff", get(diff_artifact))
         .route("/gates", get(list_gates))
         .route("/tasks/{task_id}/gates", post(create_gate))
@@ -73,11 +85,64 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
         .route("/ws", get(ws_events))
         .layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
 
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            is_allowed_origin(origin)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT]);
+
     Router::new()
         .route("/health", get(health))
         .nest("/v1", authed_v1)
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state)
+}
+
+fn is_allowed_origin(origin: &HeaderValue) -> bool {
+    let Ok(s) = origin.to_str() else {
+        return false;
+    };
+    if s == "null" {
+        // Local desktop webviews may send Origin: null
+        return true;
+    }
+    for prefix in [
+        "http://127.0.0.1:",
+        "http://localhost:",
+        "http://[::1]:",
+        "https://127.0.0.1:",
+        "https://localhost:",
+    ] {
+        if s.starts_with(prefix) {
+            return true;
+        }
+    }
+    if s == "http://127.0.0.1" || s == "http://localhost" {
+        return true;
+    }
+    if let Ok(extra) = std::env::var("LILA_ALLOWED_ORIGINS") {
+        return extra.split(',').any(|allowed| allowed.trim() == s);
+    }
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 async fn bearer_auth(
@@ -95,17 +160,22 @@ async fn bearer_auth(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|tok| tok == expected)
+        .map(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()))
         .unwrap_or(false);
 
-    let query_ok = req
-        .uri()
-        .query()
-        .map(|q| {
-            q.split('&')
-                .any(|pair| pair == format!("token={expected}"))
-        })
-        .unwrap_or(false);
+    // Query-string token is only permitted for WebSocket upgrade handshakes
+    // (where browser/webview WS APIs cannot always set custom Authorization headers).
+    let is_ws_path = req.uri().path().ends_with("/ws");
+    let query_ok = is_ws_path
+        && req
+            .uri()
+            .query()
+            .map(|q| {
+                q.split('&')
+                    .filter_map(|pair| pair.strip_prefix("token="))
+                    .any(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()))
+            })
+            .unwrap_or(false);
 
     if header_ok || query_ok {
         Ok(next.run(req).await)
@@ -270,6 +340,32 @@ async fn list_skills(
     }
 }
 
+async fn read_skill(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<SkillsQuery>,
+) -> impl IntoResponse {
+    match state
+        .service
+        .read_skill_by_project(q.project_id.as_deref(), &name)
+    {
+        Ok(Some(res)) => (StatusCode::OK, Json(json!(res))),
+        Ok(None) => api_err(StatusCode::NOT_FOUND, "skill not found"),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn clone_skill(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(req): Json<CloneSkillRequest>,
+) -> impl IntoResponse {
+    match state.service.clone_skill(&name, req) {
+        Ok(res) => (StatusCode::OK, Json(json!(res))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
     match state.service.list_projects() {
         Ok(list) => (StatusCode::OK, Json(json!(list))),
@@ -283,6 +379,16 @@ async fn create_project(
 ) -> impl IntoResponse {
     match state.service.create_project(req) {
         Ok(proj) => (StatusCode::CREATED, Json(json!(proj))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    match state.service.delete_project(&project_id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": project_id }))),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -319,6 +425,46 @@ async fn get_task(
     match state.service.get_task(&task_id) {
         Ok(Some(task)) => (StatusCode::OK, Json(json!(task))),
         Ok(None) => api_err(StatusCode::NOT_FOUND, "task not found"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn update_task(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(req): Json<UpdateTaskRequest>,
+) -> impl IntoResponse {
+    match state.service.update_task(&task_id, req) {
+        Ok(task) => (StatusCode::OK, Json(json!(task))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn delete_task(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+) -> impl IntoResponse {
+    match state.service.delete_task(&task_id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": task_id }))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TranscriptQuery {
+    worker_id: Option<String>,
+}
+
+async fn get_task_transcript(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Query(q): Query<TranscriptQuery>,
+) -> impl IntoResponse {
+    match state
+        .service
+        .list_task_transcript(&task_id, q.worker_id.as_deref())
+    {
+        Ok(entries) => (StatusCode::OK, Json(json!(entries))),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -370,9 +516,19 @@ async fn send_worker_prompt(
     Path(worker_id): Path<String>,
     Json(req): Json<SendPromptRequest>,
 ) -> impl IntoResponse {
+    let overrides = crate::runtime::PromptOverrides {
+        model: req.model,
+        effort: req.effort,
+        service_tier: req.service_tier,
+    };
     match state
         .service
-        .send_worker_prompt(&worker_id, &req.prompt, req.steer.unwrap_or(false))
+        .send_worker_prompt_with_overrides(
+            &worker_id,
+            &req.prompt,
+            req.steer.unwrap_or(false),
+            overrides,
+        )
         .await
     {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))),
@@ -437,6 +593,16 @@ async fn read_artifact(
     match state.service.read_artifact(&task_id, &name, q.version) {
         Ok(Some(v)) => (StatusCode::OK, Json(json!(v))),
         Ok(None) => api_err(StatusCode::NOT_FOUND, "artifact not found"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn list_artifact_versions(
+    State(state): State<AppState>,
+    Path((task_id, name)): Path<(String, String)>,
+) -> impl IntoResponse {
+    match state.service.list_artifact_versions(&task_id, &name) {
+        Ok(list) => (StatusCode::OK, Json(json!(list))),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -548,6 +714,38 @@ async fn ws_events(
     })
 }
 
+async fn replay_persisted_events(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    service: &Arc<CoreService>,
+    last_sent_seq: &mut i64,
+    task_filter: Option<&str>,
+) -> bool {
+    const BATCH: usize = 500;
+    loop {
+        let Ok(backlog) = service.list_events_after(*last_sent_seq, task_filter, BATCH) else {
+            return true;
+        };
+        if backlog.is_empty() {
+            return true;
+        }
+        let count = backlog.len();
+        for ev in backlog {
+            if ev.seq <= *last_sent_seq {
+                continue;
+            }
+            *last_sent_seq = ev.seq;
+            if let Ok(text) = serde_json::to_string(&ev) {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    return false;
+                }
+            }
+        }
+        if count < BATCH {
+            return true;
+        }
+    }
+}
+
 async fn handle_ws(
     socket: WebSocket,
     service: Arc<CoreService>,
@@ -558,19 +756,17 @@ async fn handle_ws(
     let mut rx = service.subscribe_events();
     let mut last_sent_seq = after_seq;
 
-    // 1. Replay missed persisted events cleanly (mobile reconnect friendly)
-    if let Ok(backlog) = service.list_events_after(after_seq, task_filter.as_deref(), 500) {
-        for ev in backlog {
-            last_sent_seq = last_sent_seq.max(ev.seq);
-            if let Ok(text) = serde_json::to_string(&ev) {
-                if sink.send(Message::Text(text.into())).await.is_err() {
-                    return;
-                }
-            }
-        }
+    // 1. Paginated catch-up of all missed persisted events (never truncates at 500)
+    if !replay_persisted_events(&mut sink, &service, &mut last_sent_seq, task_filter.as_deref())
+        .await
+    {
+        return;
     }
 
-    // 2. Stream live events deduplicated by monotonic seq
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(30));
+    ping_interval.tick().await;
+
+    // 2. Stream live events deduplicated by monotonic seq, recovering cleanly on lag
     loop {
         tokio::select! {
             recv = rx.recv() => {
@@ -591,8 +787,17 @@ async fn handle_ws(
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if !replay_persisted_events(&mut sink, &service, &mut last_sent_seq, task_filter.as_deref()).await {
+                            break;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = ping_interval.tick() => {
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
                 }
             }
             inbound = stream.next() => {

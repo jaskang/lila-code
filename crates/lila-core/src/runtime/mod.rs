@@ -25,6 +25,7 @@ pub struct SessionLaunchSpec {
     pub cwd: PathBuf,
     pub model: String,
     pub effort: Option<String>,
+    pub service_tier: Option<String>,
     pub mode: Option<String>,
     pub access_level: AccessLevel,
     pub resume_native_session_id: Option<String>,
@@ -32,10 +33,22 @@ pub struct SessionLaunchSpec {
     pub developer_instructions: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PromptOverrides {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub service_tier: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum ApprovalDecision {
-    Approve { option_id: Option<String> },
-    Reject { reason: Option<String> },
+    Approve {
+        option_id: Option<String>,
+        comment: Option<String>,
+    },
+    Reject {
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +88,12 @@ pub enum RuntimeEvent {
 #[async_trait]
 pub trait RuntimeSession: Send + Sync {
     fn native_session_id(&self) -> String;
-    async fn send_prompt(&self, prompt: &str, steer: bool) -> Result<()>;
+    async fn send_prompt(
+        &self,
+        prompt: &str,
+        steer: bool,
+        overrides: PromptOverrides,
+    ) -> Result<()>;
     async fn interrupt(&self) -> Result<()>;
     async fn respond_approval(&self, request_id: &str, decision: ApprovalDecision) -> Result<()>;
     async fn close(&self) -> Result<()>;

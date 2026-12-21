@@ -2,19 +2,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use lila_protocol::{
-    AgentProfile, ArtifactDiffResponse, ArtifactSummary, ArtifactVersion, CoreEvent,
-    CreateGateRequest, CreateProjectRequest, CreateProviderRequest, CreateTaskRequest,
-    EventEnvelope, GateKind, GateStatus, GitDiffResponse, HealthResponse, HumanGate,
-    LocalAgentStatus, ModelProviderView, Project, ProviderTestResult, QuotaSnapshot,
-    ResolveGateRequest, RuntimeKind, RuntimePathsRequest, RuntimePathsResponse, SkillSummary,
-    SpawnWorkerRequest, Task, TaskStatus, UpdateProviderRequest, UpsertProfileRequest, UsageRange,
+    AgentProfile, ArtifactDiffResponse, ArtifactSummary, ArtifactVersion, ArtifactVersionSummary,
+    CloneSkillRequest, CloneSkillResponse, CoreEvent, CreateGateRequest, CreateProjectRequest,
+    CreateProviderRequest, CreateTaskRequest, EventEnvelope, GateKind, GateStatus, GitDiffResponse,
+    HealthResponse, HumanGate, LocalAgentStatus, ModelProviderView, Project, ProviderTestResult,
+    QuotaSnapshot, ResolveGateRequest, RuntimeKind, RuntimePathsRequest, RuntimePathsResponse,
+    SkillContentResponse, SkillScope, SkillSummary, SpawnWorkerRequest, Task, TaskStatus,
+    TranscriptEntry, UpdateProviderRequest, UpdateTaskRequest, UpsertProfileRequest, UsageRange,
     UsageSummary, Whiteboard, WorkerSession, WorkerStatus, WriteArtifactRequest,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::config::CoreConfig;
 use crate::git;
@@ -24,7 +26,8 @@ use crate::runtime::agy::AgyAcpSession;
 use crate::runtime::api_provider::{ApiProviderSession, test_provider};
 use crate::runtime::codex::CodexAppServerSession;
 use crate::runtime::{
-    ApprovalDecision, McpServerSpec, RuntimeEvent, RuntimeSession, SessionLaunchSpec,
+    ApprovalDecision, McpServerSpec, PromptOverrides, RuntimeEvent, RuntimeSession,
+    SessionLaunchSpec,
 };
 use crate::skills::SkillRegistry;
 use crate::store::Store;
@@ -63,7 +66,24 @@ pub struct CoreService {
 
 impl CoreService {
     pub fn new(config: CoreConfig, store: Store) -> Arc<Self> {
-        let (events_tx, _) = broadcast::channel(1024);
+        match store.reconcile_after_restart() {
+            Ok(rep)
+                if rep.closed_workers > 0
+                    || rep.cancelled_permission_gates > 0
+                    || rep.restored_tasks > 0 =>
+            {
+                info!(
+                    closed_workers = rep.closed_workers,
+                    cancelled_permission_gates = rep.cancelled_permission_gates,
+                    restored_tasks = rep.restored_tasks,
+                    "reconciled stale runtime state after restart"
+                );
+            }
+            Err(err) => warn!("startup state reconciliation failed: {err}"),
+            _ => {}
+        }
+
+        let (events_tx, _) = broadcast::channel(2048);
         let skills = SkillRegistry::new(config.builtin_skills_dir.clone());
         let agy_bin = store
             .get_kv("runtime.agy_bin")
@@ -92,6 +112,22 @@ impl CoreService {
             gate_waiters: Mutex::new(HashMap::new()),
             notifier: Arc::new(TracingNotificationSink),
         })
+    }
+
+    /// Gracefully closes all active runtime child processes and releases pending waiters.
+    pub async fn shutdown(&self) {
+        let sessions: Vec<(String, Arc<dyn RuntimeSession>)> = {
+            let mut guard = self.active_workers.lock().await;
+            guard.drain().collect()
+        };
+        for (wid, session) in sessions {
+            let _ = session.close().await;
+            let _ = self
+                .store
+                .update_worker_status(&wid, WorkerStatus::Closed, None);
+        }
+        self.runtime_approvals.lock().await.clear();
+        self.gate_waiters.lock().await.clear();
     }
 
     pub async fn is_worker_active(&self, worker_id: &str) -> bool {
@@ -180,14 +216,30 @@ impl CoreService {
         provider_id: &str,
         req: UpdateProviderRequest,
     ) -> Result<ModelProviderView> {
-        self.store.update_provider(
+        let view = self.store.update_provider(
             provider_id,
             req.name,
             req.base_url,
             req.api_key,
             req.default_model,
             req.enabled,
-        )
+        )?;
+        // Keep the paired auto-generated direct-chat profile in sync
+        let profile_id = format!("provider-{}", &view.id[..8.min(view.id.len())]);
+        if self.store.get_profile(&profile_id)?.is_some() {
+            let _ = self.store.upsert_profile(AgentProfile {
+                id: profile_id,
+                display_name: view.name.clone(),
+                runtime: RuntimeKind::ApiProvider,
+                provider_id: Some(view.id.clone()),
+                model: view.default_model.clone(),
+                effort: None,
+                mode: None,
+                default_access: lila_protocol::AccessLevel::ReadOnly,
+                description: format!("直连模型服务商 {} ({})", view.name, view.default_model),
+            });
+        }
+        Ok(view)
     }
 
     pub fn delete_provider(&self, provider_id: &str) -> Result<()> {
@@ -274,21 +326,122 @@ impl CoreService {
         Ok(self.skills.discover(repo_root.as_deref()))
     }
 
+    pub fn read_skill_for_task(
+        &self,
+        task_id: &str,
+        skill_name: &str,
+    ) -> Result<Option<(SkillSummary, String)>> {
+        let repo_root = self
+            .store
+            .get_task(task_id)?
+            .map(|t| PathBuf::from(t.workspace_path));
+        Ok(self.skills.read_skill(repo_root.as_deref(), skill_name))
+    }
+
+    pub fn read_skill_by_project(
+        &self,
+        project_id: Option<&str>,
+        skill_name: &str,
+    ) -> Result<Option<SkillContentResponse>> {
+        let repo_root = match project_id {
+            Some(pid) => self
+                .store
+                .get_project(pid)?
+                .map(|p| PathBuf::from(p.root_path)),
+            None => None,
+        };
+        Ok(self
+            .skills
+            .read_skill_raw(repo_root.as_deref(), skill_name)
+            .map(|(skill, content)| SkillContentResponse { skill, content }))
+    }
+
+    pub fn clone_skill(&self, skill_name: &str, req: CloneSkillRequest) -> Result<CloneSkillResponse> {
+        let normalized = skill_name.trim().trim_start_matches('/');
+        if normalized.is_empty()
+            || normalized.contains('/')
+            || normalized.contains('\\')
+            || normalized.contains("..")
+        {
+            bail!("invalid skill name: {skill_name}");
+        }
+
+        let repo_root = match req.project_id.as_deref() {
+            Some(pid) => self
+                .store
+                .get_project(pid)?
+                .map(|p| PathBuf::from(p.root_path)),
+            None => None,
+        };
+        let (source, raw_content) = self
+            .skills
+            .read_skill_raw(repo_root.as_deref(), normalized)
+            .ok_or_else(|| anyhow!("skill not found: {normalized}"))?;
+
+        let (target_dir, target_scope) = match req.scope.as_str() {
+            "repository" => {
+                let root = repo_root
+                    .ok_or_else(|| anyhow!("project_id is required to clone skill into repository"))?;
+                (
+                    root.join(".agents").join("skills").join(normalized),
+                    SkillScope::Repository,
+                )
+            }
+            _ => {
+                let home = dirs::home_dir()
+                    .ok_or_else(|| anyhow!("could not determine user home directory"))?;
+                (
+                    home.join(".agents").join("skills").join(normalized),
+                    SkillScope::UserGlobal,
+                )
+            }
+        };
+
+        std::fs::create_dir_all(&target_dir)?;
+        let target_file = target_dir.join("SKILL.md");
+        if !target_file.exists() {
+            std::fs::write(&target_file, raw_content)?;
+        }
+        let path_str = target_file.to_string_lossy().to_string();
+        Ok(CloneSkillResponse {
+            path: path_str.clone(),
+            skill: SkillSummary {
+                name: source.name,
+                description: source.description,
+                scope: target_scope,
+                path: path_str,
+            },
+        })
+    }
+
     pub fn create_project(&self, req: CreateProjectRequest) -> Result<Project> {
-        let path = PathBuf::from(&req.root_path);
+        let root_trimmed = req.root_path.trim().to_string();
+        if root_trimmed.is_empty() || root_trimmed.contains('\0') {
+            bail!("invalid project root_path");
+        }
+        let path = PathBuf::from(&root_trimmed);
         let name = req.name.unwrap_or_else(|| {
             path.file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "project".to_string())
         });
-        let lead = req
-            .default_lead_profile
-            .unwrap_or_else(|| "neon-architect".to_string());
-        self.store.create_project(name, req.root_path, lead)
+        let lead = req.default_lead_profile.unwrap_or_default();
+        self.store.create_project(name, root_trimmed, lead)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         self.store.list_projects()
+    }
+
+    pub async fn delete_project(&self, project_id: &str) -> Result<()> {
+        let tasks = self.store.list_tasks(Some(project_id))?;
+        for t in tasks {
+            let workers = self.store.list_workers(&t.id)?;
+            for w in workers {
+                let _ = self.close_worker(&w.id).await;
+            }
+        }
+        self.store.delete_project(project_id)
     }
 
     pub async fn create_task(&self, req: CreateTaskRequest) -> Result<Task> {
@@ -328,6 +481,37 @@ impl CoreService {
         self.store.get_task(task_id)
     }
 
+    pub fn update_task(&self, task_id: &str, req: UpdateTaskRequest) -> Result<Task> {
+        let task = self
+            .store
+            .update_task(task_id, req.title, req.status, req.active_skill)?;
+        let _ = self.emit(
+            Some(task.id.clone()),
+            CoreEvent::TaskUpdated {
+                task_id: task.id.clone(),
+                status: task.status,
+                whiteboard: task.whiteboard.clone(),
+            },
+        );
+        Ok(task)
+    }
+
+    pub async fn delete_task(&self, task_id: &str) -> Result<()> {
+        let workers = self.store.list_workers(task_id)?;
+        for w in workers {
+            let _ = self.close_worker(&w.id).await;
+        }
+        self.store.delete_task(task_id)
+    }
+
+    pub fn list_task_transcript(
+        &self,
+        task_id: &str,
+        worker_id: Option<&str>,
+    ) -> Result<Vec<TranscriptEntry>> {
+        self.store.list_task_transcript(task_id, worker_id)
+    }
+
     pub fn update_whiteboard(&self, task_id: &str, whiteboard: Whiteboard) -> Result<Task> {
         let task = self.store.update_task_whiteboard(task_id, whiteboard)?;
         let _ = self.emit(
@@ -349,6 +533,211 @@ impl CoreService {
         git::workspace_diff(Path::new(&task.workspace_path)).await
     }
 
+    pub fn worker_delegation_depth(&self, parent_worker_id: Option<&str>) -> usize {
+        let mut depth = 0;
+        let mut current = parent_worker_id.map(ToString::to_string);
+        let mut seen = std::collections::HashSet::new();
+        while let Some(wid) = current {
+            if !seen.insert(wid.clone()) {
+                break;
+            }
+            depth += 1;
+            current = self
+                .store
+                .get_worker(&wid)
+                .ok()
+                .flatten()
+                .and_then(|w| w.parent_worker_id);
+        }
+        depth
+    }
+
+    fn build_worker_launch_spec(
+        &self,
+        task: &Task,
+        worker_id: &str,
+        profile: &AgentProfile,
+        service_tier: Option<String>,
+        access_level: lila_protocol::AccessLevel,
+        resume_native_session_id: Option<String>,
+    ) -> SessionLaunchSpec {
+        let mut mcp_servers = Vec::new();
+        if let (Some(base_url), Some(bridge_bin)) = (
+            self.config.core_base_url.as_ref(),
+            self.config.mcp_bridge_bin.as_ref(),
+        ) {
+            let mut env = HashMap::new();
+            env.insert("LILA_AUTH_TOKEN".to_string(), self.config.auth_token.clone());
+            mcp_servers.push(McpServerSpec {
+                name: "lila".to_string(),
+                command: bridge_bin.to_string_lossy().to_string(),
+                args: vec![
+                    "mcp-bridge".to_string(),
+                    "--core-url".to_string(),
+                    base_url.clone(),
+                    "--task-id".to_string(),
+                    task.id.clone(),
+                    "--worker-id".to_string(),
+                    worker_id.to_string(),
+                ],
+                env,
+            });
+        }
+
+        let discovered_skills = self.skills.discover(Some(Path::new(&task.workspace_path)));
+        let skill_names: Vec<String> = discovered_skills
+            .iter()
+            .map(|s| format!("/{}", s.name))
+            .collect();
+        let active_skill_note = task
+            .active_skill
+            .as_deref()
+            .and_then(|name| self.skills.read_skill(Some(Path::new(&task.workspace_path)), name))
+            .map(|(summary, body)| {
+                format!(
+                    "\n\nActive Task Skill (`/{}`):\n{}\n",
+                    summary.name, body
+                )
+            })
+            .unwrap_or_default();
+
+        let dev_instructions = format!(
+            "You are running inside lila-code task '{}' (task_id={}, worker_id={}, profile={}, access_level={:?}). \
+             When collaborating across agents, reading diffs/skills, or persisting specs/reviews/reports, use the `lila` MCP server tools \
+             (`lila_list_profiles`, `lila_artifact_write`, `lila_artifact_read`, `lila_artifact_list`, `lila_artifact_diff`, \
+             `lila_whiteboard_update`, `lila_task_context_read`, `lila_git_diff`, `lila_skill_read`, \
+             `lila_invoke_agent`, `lila_parallel_agents`, `lila_request_human_review`). \
+             Available orchestration skills: [{}].{}",
+            task.title,
+            task.id,
+            worker_id,
+            profile.id,
+            access_level,
+            skill_names.join(", "),
+            active_skill_note
+        );
+
+        SessionLaunchSpec {
+            cwd: PathBuf::from(&task.workspace_path),
+            model: profile.model.clone(),
+            effort: profile.effort.clone(),
+            service_tier,
+            mode: profile.mode.clone(),
+            access_level,
+            resume_native_session_id,
+            mcp_servers,
+            developer_instructions: Some(dev_instructions),
+        }
+    }
+
+    async fn launch_runtime_for_worker(
+        self: &Arc<Self>,
+        task: &Task,
+        worker: &WorkerSession,
+        profile: &AgentProfile,
+        service_tier: Option<String>,
+        resume_native_session_id: Option<String>,
+        api_initial_history: Vec<(String, String)>,
+    ) -> Result<Arc<dyn RuntimeSession>> {
+        let (rt_tx, rt_rx) = mpsc::unbounded_channel();
+        let launch_spec = self.build_worker_launch_spec(
+            task,
+            &worker.id,
+            profile,
+            service_tier,
+            worker.access_level,
+            resume_native_session_id,
+        );
+
+        let agy_bin = self.agy_bin.read().await.clone();
+        let codex_bin = self.codex_bin.read().await.clone();
+        let session: Arc<dyn RuntimeSession> = match profile.runtime {
+            RuntimeKind::Agy => AgyAcpSession::launch(&agy_bin, launch_spec, rt_tx).await?,
+            RuntimeKind::Codex => {
+                CodexAppServerSession::launch(&codex_bin, launch_spec, rt_tx).await?
+            }
+            RuntimeKind::ApiProvider => {
+                let provider_id = profile
+                    .provider_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("profile {} missing provider_id", profile.id))?;
+                let creds = self
+                    .store
+                    .get_provider_credentials(provider_id, Some(&profile.model))?
+                    .ok_or_else(|| anyhow!("model provider not found: {provider_id}"))?;
+                ApiProviderSession::launch(
+                    creds,
+                    launch_spec.developer_instructions,
+                    api_initial_history,
+                    rt_tx,
+                )
+            }
+        };
+
+        let native_id = session.native_session_id();
+        self.active_workers
+            .lock()
+            .await
+            .insert(worker.id.clone(), Arc::clone(&session));
+
+        let _ = self.store.update_worker_status(
+            &worker.id,
+            WorkerStatus::Idle,
+            Some(native_id.clone()),
+        )?;
+        let _ = self.emit(
+            Some(task.id.clone()),
+            CoreEvent::WorkerStatusChanged {
+                task_id: task.id.clone(),
+                worker_id: worker.id.clone(),
+                status: WorkerStatus::Idle,
+                native_session_id: Some(native_id),
+            },
+        );
+
+        let svc = Arc::clone(self);
+        let bg_task_id = task.id.clone();
+        let bg_worker_id = worker.id.clone();
+        tokio::spawn(async move {
+            svc.pump_runtime_events(bg_task_id, bg_worker_id, rt_rx)
+                .await;
+        });
+
+        Ok(session)
+    }
+
+    /// Expands a leading `/skill-name` invocation into full Markdown instructions from
+    /// `.agents/skills/` (Repository > UserGlobal > BuiltIn) so every runtime executes skills reliably.
+    pub fn expand_skill_prompt(&self, task: &Task, raw_prompt: &str) -> String {
+        let trimmed = raw_prompt.trim();
+        let Some(after_slash) = trimmed.strip_prefix('/') else {
+            return raw_prompt.to_string();
+        };
+        let mut parts = after_slash.splitn(2, char::is_whitespace);
+        let skill_name = parts.next().unwrap_or("").trim();
+        let rest = parts.next().unwrap_or("").trim();
+        if skill_name.is_empty() {
+            return raw_prompt.to_string();
+        }
+        let Some((summary, body)) = self
+            .skills
+            .read_skill(Some(Path::new(&task.workspace_path)), skill_name)
+        else {
+            return raw_prompt.to_string();
+        };
+
+        let user_body = if rest.is_empty() {
+            format!("Execute the `/{}` workflow for the current task.", summary.name)
+        } else {
+            rest.to_string()
+        };
+
+        format!(
+            "<skill name=\"{}\" scope=\"{:?}\">\n{}\n</skill>\n\n# User Request\n{}",
+            summary.name, summary.scope, body, user_body
+        )
+    }
+
     pub async fn spawn_worker(
         self: &Arc<Self>,
         task_id: &str,
@@ -358,15 +747,106 @@ impl CoreService {
             .store
             .get_task(task_id)?
             .ok_or_else(|| anyhow!("task not found: {task_id}"))?;
-        let profile = self
-            .get_profile(&req.profile_id)
-            .await
-            .ok_or_else(|| anyhow!("unknown agent profile: {}", req.profile_id))?;
+
+        let stored_profile = match req.profile_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => self.get_profile(pid).await,
+            None => None,
+        };
+
+        let profile = if let Some(mut p) = stored_profile {
+            if let Some(rt) = req.runtime {
+                p.runtime = rt;
+            }
+            if let Some(ref m) = req.model.as_deref().filter(|s| !s.trim().is_empty()) {
+                p.model = (*m).to_string();
+            }
+            if req.provider_id.is_some() {
+                p.provider_id = req.provider_id.clone();
+            }
+            if req.effort.is_some() {
+                p.effort = req.effort.clone();
+            }
+            if req.mode.is_some() {
+                p.mode = req.mode.clone();
+            }
+            p
+        } else {
+            let runtime = req.runtime.ok_or_else(|| {
+                anyhow!(
+                    "must provide either a known profile_id or explicit `runtime` (agy / codex / api-provider)"
+                )
+            })?;
+            let mut model = req
+                .model
+                .clone()
+                .map(|m| m.trim().to_string())
+                .unwrap_or_default();
+            if model.is_empty() && runtime != RuntimeKind::ApiProvider {
+                // Auto-pick the first discovered model for this local runtime if omitted
+                let local = self.get_local_agents(false).await;
+                if let Some(agent) = local.into_iter().find(|a| a.runtime == runtime) {
+                    if let Some(first) = agent.models.first() {
+                        model = first.id.clone();
+                    }
+                }
+            }
+            let pid = req
+                .profile_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("{}:{}", runtime.as_str(), model));
+            AgentProfile {
+                id: pid,
+                display_name: if model.is_empty() {
+                    runtime.as_str().to_string()
+                } else {
+                    model.clone()
+                },
+                runtime,
+                provider_id: req.provider_id.clone(),
+                model,
+                effort: req.effort.clone(),
+                mode: req.mode.clone(),
+                default_access: lila_protocol::AccessLevel::Workspace,
+                description: String::new(),
+            }
+        };
+
+        let depth = self.worker_delegation_depth(req.parent_worker_id.as_deref());
+        if depth > self.config.max_delegation_depth {
+            bail!(
+                "delegation depth limit ({}) exceeded for task {}",
+                self.config.max_delegation_depth,
+                task_id
+            );
+        }
+
+        let active_for_task = {
+            let task_worker_ids: std::collections::HashSet<String> = self
+                .store
+                .list_workers(task_id)?
+                .into_iter()
+                .map(|w| w.id)
+                .collect();
+            let active = self.active_workers.lock().await;
+            active
+                .keys()
+                .filter(|wid| task_worker_ids.contains(*wid))
+                .count()
+        };
+        if active_for_task >= self.config.max_workers_per_task {
+            bail!(
+                "active worker limit ({}) reached for task {}; close idle workers before spawning more",
+                self.config.max_workers_per_task,
+                task_id
+            );
+        }
 
         let access_level = req.access_level.unwrap_or(profile.default_access);
         let title = req
             .title
-            .unwrap_or_else(|| format!("{} ({})", profile.display_name, profile.runtime.as_str()));
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| profile.display_name.clone());
 
         let worker = self.store.create_worker_session(
             task.id.clone(),
@@ -389,104 +869,153 @@ impl CoreService {
             },
         );
 
-        let mut mcp_servers = Vec::new();
-        if let (Some(base_url), Some(bridge_bin)) = (
-            self.config.core_base_url.as_ref(),
-            self.config.mcp_bridge_bin.as_ref(),
-        ) {
-            let mut env = HashMap::new();
-            env.insert("LILA_AUTH_TOKEN".to_string(), self.config.auth_token.clone());
-            mcp_servers.push(McpServerSpec {
-                name: "lila".to_string(),
-                command: bridge_bin.to_string_lossy().to_string(),
-                args: vec![
-                    "mcp-bridge".to_string(),
-                    "--core-url".to_string(),
-                    base_url.clone(),
-                    "--task-id".to_string(),
-                    task.id.clone(),
-                    "--worker-id".to_string(),
-                    worker.id.clone(),
-                ],
-                env,
-            });
+        if let Err(err) = self
+            .launch_runtime_for_worker(
+                &task,
+                &worker,
+                &profile,
+                req.service_tier.clone(),
+                req.resume_native_session_id,
+                vec![],
+            )
+            .await
+        {
+            let msg = format!("Failed to launch {} ({}): {err}", profile.display_name, profile.model);
+            warn!(worker_id = %worker.id, "{msg}");
+            let _ = self
+                .store
+                .update_worker_status(&worker.id, WorkerStatus::Failed, None);
+            let _ = self.emit(
+                Some(task.id.clone()),
+                CoreEvent::WorkerError {
+                    task_id: task.id.clone(),
+                    worker_id: worker.id.clone(),
+                    message: msg.clone(),
+                },
+            );
+            let _ = self.emit(
+                Some(task.id.clone()),
+                CoreEvent::WorkerStatusChanged {
+                    task_id: task.id.clone(),
+                    worker_id: worker.id.clone(),
+                    status: WorkerStatus::Failed,
+                    native_session_id: None,
+                },
+            );
+            return Err(anyhow!(msg));
         }
 
-        let dev_instructions = format!(
-            "You are running inside lila-code task '{}' (task_id={}, worker_id={}, profile={}, access_level={:?}). \
-             When collaborating across agents or persisting specs/reviews/reports, use the `lila` MCP server tools \
-             (`lila_artifact_write`, `lila_artifact_read`, `lila_artifact_diff`, `lila_whiteboard_update`, \
-             `lila_task_context_read`, `lila_invoke_agent`, `lila_parallel_agents`, `lila_request_human_review`).",
-            task.title, task.id, worker.id, profile.id, access_level
-        );
-
-        let (rt_tx, rt_rx) = mpsc::unbounded_channel();
-        let launch_spec = SessionLaunchSpec {
-            cwd: PathBuf::from(&task.workspace_path),
-            model: profile.model.clone(),
-            effort: profile.effort.clone(),
-            mode: profile.mode.clone(),
-            access_level,
-            resume_native_session_id: req.resume_native_session_id,
-            mcp_servers,
-            developer_instructions: Some(dev_instructions),
-        };
-
-        let agy_bin = self.agy_bin.read().await.clone();
-        let codex_bin = self.codex_bin.read().await.clone();
-        let session: Arc<dyn RuntimeSession> = match profile.runtime {
-            RuntimeKind::Agy => AgyAcpSession::launch(&agy_bin, launch_spec, rt_tx).await?,
-            RuntimeKind::Codex => {
-                CodexAppServerSession::launch(&codex_bin, launch_spec, rt_tx).await?
-            }
-            RuntimeKind::ApiProvider => {
-                let provider_id = profile
-                    .provider_id
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("profile {} missing provider_id", profile.id))?;
-                let creds = self
-                    .store
-                    .get_provider_credentials(provider_id, Some(&profile.model))?
-                    .ok_or_else(|| anyhow!("model provider not found: {provider_id}"))?;
-                ApiProviderSession::launch(creds, launch_spec.developer_instructions, rt_tx)
-            }
-        };
-
-        let native_id = session.native_session_id();
-        self.active_workers
-            .lock()
-            .await
-            .insert(worker.id.clone(), Arc::clone(&session));
-
-        let updated = self.store.update_worker_status(
-            &worker.id,
-            WorkerStatus::Idle,
-            Some(native_id.clone()),
-        )?;
-        let _ = self.emit(
-            Some(task.id.clone()),
-            CoreEvent::WorkerStatusChanged {
-                task_id: task.id.clone(),
-                worker_id: worker.id.clone(),
-                status: WorkerStatus::Idle,
-                native_session_id: Some(native_id),
-            },
-        );
-
-        // Background pump converting RuntimeEvents into persisted EventLog + Gates
-        let svc = Arc::clone(self);
-        let bg_task_id = task.id.clone();
-        let bg_worker_id = worker.id.clone();
-        tokio::spawn(async move {
-            svc.pump_runtime_events(bg_task_id, bg_worker_id, rt_rx)
-                .await;
-        });
+        let updated = self
+            .store
+            .get_worker(&worker.id)?
+            .unwrap_or(worker.clone());
 
         if let Some(prompt) = req.initial_prompt {
             self.send_worker_prompt(&worker.id, &prompt, false).await?;
         }
 
         Ok(updated)
+    }
+
+    async fn ensure_worker_session(
+        self: &Arc<Self>,
+        worker: &WorkerSession,
+    ) -> Result<Arc<dyn RuntimeSession>> {
+        if let Some(existing) = self.active_workers.lock().await.get(&worker.id).cloned() {
+            return Ok(existing);
+        }
+
+        // Transparent auto-resume after daemon restart or idle close
+        let task = self
+            .store
+            .get_task(&worker.task_id)?
+            .ok_or_else(|| anyhow!("task not found: {}", worker.task_id))?;
+        let profile = match self.get_profile(&worker.profile_id).await {
+            Some(p) => p,
+            None => {
+                // Reconstruct direct-model launch config without requiring a stored role preset
+                let provider_id = if worker.runtime == RuntimeKind::ApiProvider {
+                    worker
+                        .profile_id
+                        .strip_prefix("api:")
+                        .and_then(|rest| rest.split(':').next())
+                        .map(ToString::to_string)
+                } else {
+                    None
+                };
+                AgentProfile {
+                    id: worker.profile_id.clone(),
+                    display_name: worker.title.clone(),
+                    runtime: worker.runtime,
+                    provider_id,
+                    model: worker.model.clone(),
+                    effort: None,
+                    mode: None,
+                    default_access: worker.access_level,
+                    description: String::new(),
+                }
+            }
+        };
+
+        let api_history = if worker.runtime == RuntimeKind::ApiProvider {
+            self.store
+                .list_task_transcript(&task.id, Some(&worker.id))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| !e.is_thought && !e.is_tool && !e.is_error)
+                .map(|e| (e.role, e.text))
+                .collect()
+        } else {
+            vec![]
+        };
+
+        info!(
+            worker_id = %worker.id,
+            runtime = %worker.runtime.as_str(),
+            native_session = ?worker.native_session_id,
+            "auto-resuming dormant worker session"
+        );
+        self.launch_runtime_for_worker(
+            &task,
+            worker,
+            &profile,
+            None,
+            worker.native_session_id.clone(),
+            api_history,
+        )
+        .await
+    }
+
+    async fn cleanup_worker_gates(&self, worker_id: &str, reason: &str) {
+        let Ok(cancelled) = self
+            .store
+            .cancel_pending_gates_for_worker(worker_id, reason)
+        else {
+            return;
+        };
+        for gate in cancelled {
+            self.runtime_approvals.lock().await.remove(&gate.id);
+            if self
+                .store
+                .list_gates(Some(&gate.task_id), true)
+                .map(|v| v.is_empty())
+                .unwrap_or(false)
+            {
+                let _ = self.store.set_task_status(&gate.task_id, TaskStatus::Active);
+            }
+            let _ = self.emit(
+                Some(gate.task_id.clone()),
+                CoreEvent::GateResolved {
+                    task_id: gate.task_id.clone(),
+                    gate_id: gate.id.clone(),
+                    status: gate.status,
+                    decision_option: gate.decision_option.clone(),
+                },
+            );
+            if let Some(waiter) = self.gate_waiters.lock().await.remove(&gate.id) {
+                let _ = waiter.send(gate);
+            }
+        }
     }
 
     async fn pump_runtime_events(
@@ -547,19 +1076,6 @@ impl CoreService {
                     );
                 }
                 RuntimeEvent::TurnCompleted { summary } => {
-                    if let Ok(Some(w)) = self.store.get_worker(&worker_id) {
-                        if w.runtime != RuntimeKind::ApiProvider {
-                            let _ = self.store.record_usage(
-                                Some(&task_id),
-                                Some(&worker_id),
-                                w.runtime.as_str(),
-                                &w.model,
-                                0,
-                                0,
-                                0,
-                            );
-                        }
-                    }
                     let _ = self
                         .store
                         .update_worker_status(&worker_id, WorkerStatus::Idle, None);
@@ -593,10 +1109,28 @@ impl CoreService {
                         WorkerStatus::WaitingApproval,
                         None,
                     );
+                    let _ = self.emit(
+                        Some(task_id.clone()),
+                        CoreEvent::WorkerStatusChanged {
+                            task_id: task_id.clone(),
+                            worker_id: worker_id.clone(),
+                            status: WorkerStatus::WaitingApproval,
+                            native_session_id: None,
+                        },
+                    );
                     let _ = self
                         .store
                         .set_task_status(&task_id, TaskStatus::WaitingHuman);
-                    match self.store.create_gate(
+                    let gate_id = Uuid::new_v4().to_string();
+                    self.runtime_approvals.lock().await.insert(
+                        gate_id.clone(),
+                        PendingRuntimeApproval {
+                            worker_id: worker_id.clone(),
+                            runtime_request_id: request_id,
+                        },
+                    );
+                    match self.store.create_gate_with_id(
+                        gate_id.clone(),
                         task_id.clone(),
                         Some(worker_id.clone()),
                         GateKind::PermissionApproval,
@@ -607,13 +1141,6 @@ impl CoreService {
                         metadata,
                     ) {
                         Ok(gate) => {
-                            self.runtime_approvals.lock().await.insert(
-                                gate.id.clone(),
-                                PendingRuntimeApproval {
-                                    worker_id: worker_id.clone(),
-                                    runtime_request_id: request_id,
-                                },
-                            );
                             self.notifier.notify(&title, &summary, Some(&task_id));
                             let _ = self.emit(
                                 Some(task_id.clone()),
@@ -625,11 +1152,15 @@ impl CoreService {
                                 },
                             );
                         }
-                        Err(err) => warn!("failed to persist approval gate: {err}"),
+                        Err(err) => {
+                            self.runtime_approvals.lock().await.remove(&gate_id);
+                            warn!("failed to persist approval gate: {err}");
+                        }
                     }
                 }
                 RuntimeEvent::Exited { reason } => {
                     self.active_workers.lock().await.remove(&worker_id);
+                    self.cleanup_worker_gates(&worker_id, &reason).await;
                     let _ = self
                         .store
                         .update_worker_status(&worker_id, WorkerStatus::Closed, None);
@@ -659,17 +1190,51 @@ impl CoreService {
         prompt: &str,
         steer: bool,
     ) -> Result<()> {
+        self.send_worker_prompt_with_overrides(
+            worker_id,
+            prompt,
+            steer,
+            PromptOverrides::default(),
+        )
+        .await
+    }
+
+    pub async fn send_worker_prompt_with_overrides(
+        self: &Arc<Self>,
+        worker_id: &str,
+        prompt: &str,
+        steer: bool,
+        overrides: PromptOverrides,
+    ) -> Result<()> {
         let worker = self
             .store
             .get_worker(worker_id)?
             .ok_or_else(|| anyhow!("worker not found: {worker_id}"))?;
-        let session = self
-            .active_workers
-            .lock()
-            .await
-            .get(worker_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("worker {worker_id} is not currently active"))?;
+        if worker.status == WorkerStatus::Running && !steer {
+            bail!(
+                "worker {worker_id} is currently running; use steer=true to interject or wait for completion"
+            );
+        }
+
+        let session = self.ensure_worker_session(&worker).await?;
+        let task = self
+            .store
+            .get_task(&worker.task_id)?
+            .ok_or_else(|| anyhow!("task not found: {}", worker.task_id))?;
+
+        // Persist user prompt so chat history survives restarts and task switches
+        let _ = self.emit(
+            Some(worker.task_id.clone()),
+            CoreEvent::WorkerMessageDelta {
+                task_id: worker.task_id.clone(),
+                worker_id: worker_id.to_string(),
+                role: "user".to_string(),
+                chunk: prompt.to_string(),
+                is_thought: false,
+            },
+        );
+
+        let expanded_prompt = self.expand_skill_prompt(&task, prompt);
 
         let _ = self
             .store
@@ -685,53 +1250,36 @@ impl CoreService {
         );
 
         let svc = Arc::clone(self);
-        let prompt_owned = prompt.to_string();
         let wid = worker_id.to_string();
         let tid = worker.task_id.clone();
-        let is_agy = worker.runtime == RuntimeKind::Agy;
 
         tokio::spawn(async move {
-            match session.send_prompt(&prompt_owned, steer).await {
-                Ok(()) => {
-                    // ACP session/prompt resolves only when the turn finishes
-                    if is_agy {
-                        let _ = svc
-                            .store
-                            .update_worker_status(&wid, WorkerStatus::Idle, None);
-                        let _ = svc.emit(
-                            Some(tid.clone()),
-                            CoreEvent::WorkerStatusChanged {
-                                task_id: tid.clone(),
-                                worker_id: wid.clone(),
-                                status: WorkerStatus::Idle,
-                                native_session_id: None,
-                            },
-                        );
-                        let _ = svc.emit(
-                            Some(tid),
-                            CoreEvent::WorkerTurnCompleted {
-                                task_id: worker.task_id,
-                                worker_id: wid,
-                                summary: Some("completed".into()),
-                            },
-                        );
-                    }
-                }
-                Err(err) => {
-                    warn!(worker_id = %wid, "send_prompt failed: {err}");
-                    let _ = svc
-                        .store
-                        .update_worker_status(&wid, WorkerStatus::Failed, None);
-                    let _ = svc.emit(
-                        Some(tid),
-                        CoreEvent::WorkerStatusChanged {
-                            task_id: worker.task_id,
-                            worker_id: wid,
-                            status: WorkerStatus::Failed,
-                            native_session_id: None,
-                        },
-                    );
-                }
+            if let Err(err) = session
+                .send_prompt(&expanded_prompt, steer, overrides)
+                .await
+            {
+                let err_msg = format!("执行失败: {err}");
+                warn!(worker_id = %wid, "send_prompt failed: {err}");
+                let _ = svc
+                    .store
+                    .update_worker_status(&wid, WorkerStatus::Failed, None);
+                let _ = svc.emit(
+                    Some(tid.clone()),
+                    CoreEvent::WorkerError {
+                        task_id: tid.clone(),
+                        worker_id: wid.clone(),
+                        message: err_msg,
+                    },
+                );
+                let _ = svc.emit(
+                    Some(tid.clone()),
+                    CoreEvent::WorkerStatusChanged {
+                        task_id: tid,
+                        worker_id: wid,
+                        status: WorkerStatus::Failed,
+                        native_session_id: None,
+                    },
+                );
             }
         });
 
@@ -746,12 +1294,15 @@ impl CoreService {
             .get(worker_id)
             .cloned()
             .ok_or_else(|| anyhow!("worker {worker_id} is not active"))?;
+        self.cleanup_worker_gates(worker_id, "Interrupted by user")
+            .await;
         session.interrupt().await
     }
 
     pub async fn close_worker(&self, worker_id: &str) -> Result<()> {
+        self.cleanup_worker_gates(worker_id, "Worker closed").await;
         if let Some(session) = self.active_workers.lock().await.remove(worker_id) {
-            session.close().await?;
+            let _ = session.close().await;
         }
         let _ = self
             .store
@@ -789,6 +1340,14 @@ impl CoreService {
         self.store.list_artifacts(task_id)
     }
 
+    pub fn list_artifact_versions(
+        &self,
+        task_id: &str,
+        name: &str,
+    ) -> Result<Vec<ArtifactVersionSummary>> {
+        self.store.list_artifact_versions(task_id, name)
+    }
+
     pub fn read_artifact(
         &self,
         task_id: &str,
@@ -810,7 +1369,17 @@ impl CoreService {
     }
 
     pub fn create_human_gate(&self, task_id: &str, req: CreateGateRequest) -> Result<HumanGate> {
-        let gate = self.store.create_gate(
+        self.create_human_gate_with_id(Uuid::new_v4().to_string(), task_id, req)
+    }
+
+    fn create_human_gate_with_id(
+        &self,
+        gate_id: String,
+        task_id: &str,
+        req: CreateGateRequest,
+    ) -> Result<HumanGate> {
+        let gate = self.store.create_gate_with_id(
+            gate_id,
             task_id.to_string(),
             req.worker_id.clone(),
             GateKind::HumanReview,
@@ -841,11 +1410,18 @@ impl CoreService {
         task_id: &str,
         req: CreateGateRequest,
     ) -> Result<HumanGate> {
-        let gate = self.create_human_gate(task_id, req)?;
+        let gate_id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
-        self.gate_waiters.lock().await.insert(gate.id.clone(), tx);
+        // Register waiter BEFORE persisting & emitting GateCreated to eliminate fast-resolve race
+        self.gate_waiters.lock().await.insert(gate_id.clone(), tx);
+
+        if let Err(err) = self.create_human_gate_with_id(gate_id.clone(), task_id, req) {
+            self.gate_waiters.lock().await.remove(&gate_id);
+            return Err(err);
+        }
+
         rx.await
-            .map_err(|_| anyhow!("human gate {} waiter dropped before resolution", gate.id))
+            .map_err(|_| anyhow!("human gate {gate_id} waiter dropped before resolution"))
     }
 
     pub fn list_gates(&self, task_id: Option<&str>, pending_only: bool) -> Result<Vec<HumanGate>> {
@@ -877,6 +1453,7 @@ impl CoreService {
                 let decision = match resolved.status {
                     GateStatus::Approved => ApprovalDecision::Approve {
                         option_id: resolved.decision_option.clone(),
+                        comment: resolved.decision_comment.clone(),
                     },
                     _ => ApprovalDecision::Reject {
                         reason: resolved.decision_comment.clone(),
@@ -892,6 +1469,15 @@ impl CoreService {
             let _ = self
                 .store
                 .update_worker_status(&pending.worker_id, WorkerStatus::Running, None);
+            let _ = self.emit(
+                Some(resolved.task_id.clone()),
+                CoreEvent::WorkerStatusChanged {
+                    task_id: resolved.task_id.clone(),
+                    worker_id: pending.worker_id,
+                    status: WorkerStatus::Running,
+                    native_session_id: None,
+                },
+            );
         }
 
         // Restore task status to Active if no pending gates remain
@@ -929,5 +1515,9 @@ impl CoreService {
         limit: usize,
     ) -> Result<Vec<EventEnvelope>> {
         self.store.list_events_after(after_seq, task_id, limit)
+    }
+
+    pub fn list_recent_events(&self, task_id: &str, limit: usize) -> Result<Vec<EventEnvelope>> {
+        self.store.list_recent_events(task_id, limit)
     }
 }

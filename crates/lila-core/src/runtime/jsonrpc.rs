@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -8,6 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{debug, warn};
+
+const STDERR_RING_LIMIT: usize = 25;
 
 #[derive(Debug, Clone)]
 pub enum IncomingMessage {
@@ -20,7 +23,9 @@ pub enum IncomingMessage {
         method: String,
         params: Value,
     },
-    Closed,
+    Closed {
+        stderr_tail: Option<String>,
+    },
 }
 
 pub struct JsonRpcProcess {
@@ -28,6 +33,7 @@ pub struct JsonRpcProcess {
     next_id: AtomicI64,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
     child: Arc<Mutex<Child>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl JsonRpcProcess {
@@ -44,11 +50,23 @@ impl JsonRpcProcess {
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing child stdout"))?;
         let stderr = child.stderr.take();
 
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LIMIT)));
+
         if let Some(stderr) = stderr {
+            let tail_buf = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    debug!(target: "lila_runtime_stderr", "{line}");
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        debug!(target: "lila_runtime_stderr", "{trimmed}");
+                        let mut buf = tail_buf.lock().await;
+                        if buf.len() >= STDERR_RING_LIMIT {
+                            buf.pop_front();
+                        }
+                        buf.push_back(trimmed.to_string());
+                    }
                 }
             });
         }
@@ -58,6 +76,7 @@ impl JsonRpcProcess {
         let (tx, rx) = mpsc::unbounded_channel();
 
         let pending_reader = Arc::clone(&pending);
+        let stderr_reader = Arc::clone(&stderr_tail);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -97,12 +116,28 @@ impl JsonRpcProcess {
                 }
             }
 
+            // Brief pause so stderr reader drains final crash output
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let tail = {
+                let buf = stderr_reader.lock().await;
+                if buf.is_empty() {
+                    None
+                } else {
+                    Some(buf.iter().cloned().collect::<Vec<_>>().join(" | "))
+                }
+            };
+
+            let err_msg = match &tail {
+                Some(s) => format!("runtime process closed stdout (stderr: {s})"),
+                None => "runtime process closed stdout".to_string(),
+            };
+
             // Fail any inflight requests on EOF
             let mut guard = pending_reader.lock().await;
             for (_, waiter) in guard.drain() {
-                let _ = waiter.send(Err(anyhow!("runtime process closed stdout")));
+                let _ = waiter.send(Err(anyhow!("{err_msg}")));
             }
-            let _ = tx.send(IncomingMessage::Closed);
+            let _ = tx.send(IncomingMessage::Closed { stderr_tail: tail });
         });
 
         let proc = Arc::new(Self {
@@ -110,11 +145,39 @@ impl JsonRpcProcess {
             next_id: AtomicI64::new(1),
             pending,
             child: Arc::new(Mutex::new(child)),
+            stderr_tail,
         });
         Ok((proc, rx))
     }
 
+    pub async fn recent_stderr(&self) -> Option<String> {
+        let buf = self.stderr_tail.lock().await;
+        if buf.is_empty() {
+            None
+        } else {
+            Some(buf.iter().cloned().collect::<Vec<_>>().join(" | "))
+        }
+    }
+
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        self.request_inner(method, params, None).await
+    }
+
+    pub async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.request_inner(method, params, Some(timeout)).await
+    }
+
+    async fn request_inner(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -130,8 +193,28 @@ impl JsonRpcProcess {
             return Err(err);
         }
 
-        rx.await
-            .map_err(|_| anyhow!("JSON-RPC request {method} cancelled"))?
+        match timeout {
+            Some(dur) => match tokio::time::timeout(dur, rx).await {
+                Ok(res) => res.map_err(|_| anyhow!("JSON-RPC request {method} cancelled"))?,
+                Err(_) => {
+                    self.pending.lock().await.remove(&id);
+                    let tail = self.recent_stderr().await;
+                    match tail {
+                        Some(s) => Err(anyhow!(
+                            "JSON-RPC request `{method}` timed out after {}s (stderr: {s})",
+                            dur.as_secs()
+                        )),
+                        None => Err(anyhow!(
+                            "JSON-RPC request `{method}` timed out after {}s",
+                            dur.as_secs()
+                        )),
+                    }
+                }
+            },
+            None => rx
+                .await
+                .map_err(|_| anyhow!("JSON-RPC request {method} cancelled"))?,
+        }
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<()> {

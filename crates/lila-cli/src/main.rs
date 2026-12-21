@@ -145,10 +145,12 @@ async fn main() -> Result<()> {
             cfg.core_base_url = Some(format!("http://{bind}"));
             if let Some(dir) = data_dir {
                 cfg.data_dir = dir;
+                cfg.auth_token = lila_core::config::load_or_create_auth_token(&cfg.data_dir);
             }
             let db_path = cfg.data_dir.join("lila-code.db");
             let store = Store::open(&db_path)?;
             let service = CoreService::new(cfg.clone(), store);
+            let shutdown_svc = service.clone();
             let app = build_router(service);
 
             let listener = tokio::net::TcpListener::bind(cfg.bind_addr).await?;
@@ -158,7 +160,13 @@ async fn main() -> Result<()> {
                 db_path.display(),
                 cfg.mcp_bridge_bin
             );
-            axum::serve(listener, app).await?;
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    shutdown_signal().await;
+                    info!("shutdown signal received; terminating active workers...");
+                    shutdown_svc.shutdown().await;
+                })
+                .await?;
         }
         Commands::Smoke { cwd, with_mcp } => {
             let cwd = std::fs::canonicalize(&cwd)?;
@@ -175,6 +183,7 @@ async fn main() -> Result<()> {
                         cwd: cwd.clone(),
                         model: "gemini-4-neon-high".into(),
                         effort: Some("high".into()),
+                        service_tier: None,
                         mode: Some("plan".into()),
                         access_level: AccessLevel::ReadOnly,
                         resume_native_session_id: None,
@@ -194,6 +203,7 @@ async fn main() -> Result<()> {
                         cwd,
                         model: "gpt-6.3-astra".into(),
                         effort: Some("high".into()),
+                        service_tier: None,
                         mode: None,
                         access_level: AccessLevel::ReadOnly,
                         resume_native_session_id: None,
@@ -226,7 +236,7 @@ async fn main() -> Result<()> {
                 let proj = service.create_project(CreateProjectRequest {
                     name: Some("smoke-proj".into()),
                     root_path: cwd.to_string_lossy().to_string(),
-                    default_lead_profile: Some("neon-architect".into()),
+                    default_lead_profile: None,
                 })?;
                 let task = service
                     .create_task(CreateTaskRequest {
@@ -237,13 +247,19 @@ async fn main() -> Result<()> {
                     })
                     .await?;
 
-                // Spawn both Neon (AGY ACP) and Astra (Codex app-server) with live lila mcp-bridge injected
+                // Spawn both AGY and Codex directly by (runtime, model) with live lila mcp-bridge injected
                 let neon = service
                     .spawn_worker(
                         &task.id,
                         SpawnWorkerRequest {
-                            profile_id: "neon-architect".into(),
-                            title: Some("Neon Lead".into()),
+                            profile_id: None,
+                            runtime: Some(lila_protocol::RuntimeKind::Agy),
+                            provider_id: None,
+                            model: Some("gemini-4-neon-high".into()),
+                            effort: Some("high".into()),
+                            service_tier: None,
+                            mode: Some("plan".into()),
+                            title: Some("AGY Lead".into()),
                             parent_worker_id: None,
                             access_level: Some(AccessLevel::ReadOnly),
                             resume_native_session_id: None,
@@ -260,8 +276,14 @@ async fn main() -> Result<()> {
                     .spawn_worker(
                         &task.id,
                         SpawnWorkerRequest {
-                            profile_id: "astra-reviewer".into(),
-                            title: Some("Astra Reviewer".into()),
+                            profile_id: None,
+                            runtime: Some(lila_protocol::RuntimeKind::Codex),
+                            provider_id: None,
+                            model: Some("gpt-6.3-astra".into()),
+                            effort: Some("high".into()),
+                            service_tier: None,
+                            mode: None,
+                            title: Some("Codex Reviewer".into()),
                             parent_worker_id: Some(neon.id.clone()),
                             access_level: Some(AccessLevel::ReadOnly),
                             resume_native_session_id: None,
@@ -283,4 +305,27 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
