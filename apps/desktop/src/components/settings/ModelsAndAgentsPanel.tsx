@@ -136,7 +136,7 @@ export function ModelsAndAgentsPanel() {
       {/* Section 1: Local Coding Agents + Their Real Discovered Models */}
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">本机 Coding Agents</Text>
+          <Text class="text-xs font-medium text-muted-foreground">本地 Agent</Text>
           <View class="flex-row items-center gap-1">
             <Button
               variant="ghost"
@@ -162,76 +162,63 @@ export function ModelsAndAgentsPanel() {
           </View>
         </View>
 
-        <View class="rounded-lg border border-border">
-          <Each of={localAgents()} key={(a) => a.runtime}>
-            {(agent, idx) => (
-              <View>
-                <If when={idx() > 0}>
-                  <Separator />
-                </If>
-                <View class="gap-2 px-4 py-3">
-                  <View class="flex-row items-center justify-between">
-                    <View class="flex-1 gap-0.5">
-                      <View class="flex-row items-center gap-2">
-                        <View
-                          class={`h-1.5 w-1.5 rounded-full ${
-                            agent().available ? "bg-success" : "bg-muted-foreground/40"
-                          }`}
-                        />
-                        <Text class="text-sm font-medium text-foreground">
-                          {agent().display_name}
-                        </Text>
-                        <If when={Boolean(agent().version)}>
-                          <Text class="text-xs text-muted-foreground">
-                            {agent().version ?? ""}
+        <If when={localAgents().length > 0}>
+          <View class="rounded-lg border border-border bg-card shadow-xs">
+            <Each of={localAgents()} key={(a) => a.runtime}>
+              {(agent, idx) => (
+                <View>
+                  <If when={idx() > 0}>
+                    <Separator />
+                  </If>
+                  <View class="gap-2 px-4 py-3">
+                    <View class="flex-row items-center justify-between">
+                      <View class="flex-1 gap-0.5">
+                        <View class="flex-row items-center gap-2">
+                          <View
+                            class={`h-1.5 w-1.5 rounded-full ${
+                              agent().available ? "bg-success" : "bg-muted-foreground/40"
+                            }`}
+                          />
+                          <Text
+                            class="text-sm font-medium text-foreground"
+                            tooltip={agent().version ?? undefined}
+                          >
+                            {agent().display_name}
+                          </Text>
+                        </View>
+                        <If when={!agent().available}>
+                          <Text class="pl-3.5 text-xs text-muted-foreground">
+                            {agent().error ?? agent().install_hint}
                           </Text>
                         </If>
                       </View>
                       <If when={!agent().available}>
-                        <Text class="pl-3.5 text-xs text-muted-foreground">
-                          {agent().error ?? agent().install_hint}
+                        <Text class="text-xs text-muted-foreground">
+                          {agent().installed ? "待登录" : "未安装"}
                         </Text>
                       </If>
                     </View>
-                    <Text class="text-xs text-muted-foreground">
-                      {agent().available
-                        ? `${modelFamilies().filter((f) => f.runtime === agent().runtime).length} 个可用模型`
-                        : agent().installed
-                          ? "待登录"
-                          : "未安装"}
-                    </Text>
-                  </View>
 
-                  <If when={agent().available && agent().models.length > 0}>
-                    <View class="flex-row flex-wrap gap-1.5 pl-3.5">
-                      <Each
-                        of={modelFamilies().filter((f) => f.runtime === agent().runtime)}
-                        key={(f) => f.key}
-                      >
-                        {(fam) => (
-                          <View class="flex-row items-center gap-1 rounded-md bg-surface px-2 py-0.5">
-                            <Text class="font-mono text-xs text-muted-foreground">
-                              {fam().displayName}
-                            </Text>
-                            <If when={fam().supportsFast}>
-                              <Text class="text-[10px] font-semibold text-primary">Fast</Text>
-                            </If>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
+                    <If when={agent().available && agent().models.length > 0}>
+                      <Text class="pl-3.5 text-xs text-muted-foreground">
+                        {modelFamilies()
+                          .filter((f) => f.runtime === agent().runtime)
+                          .map((f) => f.displayName)
+                          .join(" · ")}
+                      </Text>
+                    </If>
+                  </View>
                 </View>
-              </View>
-            )}
-          </Each>
-        </View>
+              )}
+            </Each>
+          </View>
+        </If>
       </View>
 
       {/* Section 2: Model Providers (Optional API Direct) */}
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">API 模型服务商（可选）</Text>
+          <Text class="text-xs font-medium text-muted-foreground">API 服务商</Text>
           <Button
             variant="ghost"
             size="xs"
@@ -239,21 +226,12 @@ export function ModelsAndAgentsPanel() {
             class="text-foreground"
             onPress={() => addDialogOpen.set(true)}
           >
-            新增
+            添加服务商
           </Button>
         </View>
 
-        <View class="rounded-lg border border-border">
-          <If
-            when={providers().length > 0}
-            else={
-              <View class="px-4 py-6">
-                <Text class="text-xs text-muted-foreground">
-                  暂未配置 API 服务商。如需直连 OpenAI / DeepSeek / Anthropic 等 API 模型，可在此添加。
-                </Text>
-              </View>
-            }
-          >
+        <If when={providers().length > 0}>
+          <View class="rounded-lg border border-border bg-card shadow-xs">
             <Each of={providers()} key={(p) => p.id}>
               {(prov, idx) => {
                 const testRes = () => providerTestResults()[prov().id];
@@ -270,11 +248,13 @@ export function ModelsAndAgentsPanel() {
                             {prov().default_model}
                           </Text>
                         </View>
-                        <Text class="text-xs text-muted-foreground/80">{prov().base_url}</Text>
+                        <Text class="text-xs text-muted-foreground">{prov().base_url}</Text>
                         <If when={Boolean(testRes())}>
                           <Text
                             class={`text-xs ${
-                              testRes()?.ok ? "text-success" : "text-destructive"
+                              testRes()?.ok
+                                ? "text-success-foreground"
+                                : "text-destructive-foreground"
                             }`}
                           >
                             {testRes()?.message ?? ""}
@@ -317,8 +297,8 @@ export function ModelsAndAgentsPanel() {
                 );
               }}
             </Each>
-          </If>
-        </View>
+          </View>
+        </If>
       </View>
 
       {/* Add Provider Dialog */}
@@ -326,7 +306,6 @@ export function ModelsAndAgentsPanel() {
         <DialogContent class="w-[440px]">
           <DialogHeader>
             <DialogTitle>新增模型服务商</DialogTitle>
-            <DialogDescription>保存后可直接在对话区域的模型选择器中使用。</DialogDescription>
           </DialogHeader>
 
           <View class="gap-3 py-2">
@@ -374,7 +353,7 @@ export function ModelsAndAgentsPanel() {
               />
             </View>
             <If when={provFormError().length > 0}>
-              <Text class="text-xs text-destructive">{provFormError()}</Text>
+              <Text class="text-xs text-destructive-foreground">{provFormError()}</Text>
             </If>
           </View>
 
@@ -457,22 +436,15 @@ export function ModelsAndAgentsPanel() {
         <DialogContent class="w-[420px]">
           <DialogHeader>
             <DialogTitle>CLI 路径</DialogTitle>
-            <DialogDescription>自定义本机可执行文件路径。</DialogDescription>
           </DialogHeader>
           <View class="gap-3 py-2">
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">agy</Text>
-              <Input
-                value={agyPathDraft()}
-                onChange={({ value }) => agyPathDraft.set(value)}
-              />
+              <Input value={agyPathDraft()} onChange={({ value }) => agyPathDraft.set(value)} />
             </View>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">codex</Text>
-              <Input
-                value={codexPathDraft()}
-                onChange={({ value }) => codexPathDraft.set(value)}
-              />
+              <Input value={codexPathDraft()} onChange={({ value }) => codexPathDraft.set(value)} />
             </View>
           </View>
           <DialogFooter>

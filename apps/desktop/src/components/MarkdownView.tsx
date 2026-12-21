@@ -158,7 +158,7 @@ export function MarkdownView(props: { content: string; compact?: boolean }) {
               </If>
 
               <If when={b().kind === "quote"}>
-                <View class="gap-1 border-l-2 border-primary/40 bg-surface/50 py-1.5 pl-3 pr-2">
+                <View class="gap-1 border-l-2 border-primary/40 bg-muted py-1.5 pl-3 pr-2">
                   <Text class={`${bodySize()} leading-relaxed text-muted-foreground`}>
                     {(b().lines ?? []).join("\n")}
                   </Text>
@@ -171,7 +171,7 @@ export function MarkdownView(props: { content: string; compact?: boolean }) {
                     {(item, idx) => (
                       <View class="flex-row items-start gap-2">
                         <Text
-                          class={`${bodySize()} shrink-0 font-mono text-muted-foreground/80`}
+                          class={`${bodySize()} shrink-0 font-mono text-muted-foreground`}
                         >
                           {b().ordered ? `${idx() + 1}.` : "•"}
                         </Text>
@@ -185,8 +185,8 @@ export function MarkdownView(props: { content: string; compact?: boolean }) {
               </If>
 
               <If when={b().kind === "code"}>
-                <View class="overflow-hidden rounded-xl border border-border bg-surface">
-                  <View class="flex-row items-center justify-between border-b border-border/70 px-3 py-1.5">
+                <View class="overflow-hidden rounded-xl border border-border bg-code">
+                  <View class="flex-row items-center justify-between border-b border-border px-3 py-1.5">
                     <Text class="font-mono text-xs text-muted-foreground">
                       {b().lang || "code"}
                     </Text>
@@ -203,7 +203,7 @@ export function MarkdownView(props: { content: string; compact?: boolean }) {
                     </Button>
                   </View>
                   <View class="px-3.5 py-2.5">
-                    <Text class="font-mono text-xs leading-relaxed text-foreground/95">
+                    <Text class="font-mono text-xs leading-relaxed text-code-foreground">
                       {b().content ?? ""}
                     </Text>
                   </View>

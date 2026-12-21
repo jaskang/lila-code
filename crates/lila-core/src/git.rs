@@ -25,9 +25,12 @@ pub async fn workspace_diff(repo_path: &Path) -> Result<GitDiffResponse> {
     let status_out = Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args(["status", "--short"])
+        .args(["status", "--short", "--untracked-files=all"])
         .output()
         .await?;
+    if !status_out.status.success() {
+        anyhow::bail!("无法读取 Git 工作区")
+    }
     let status_short = String::from_utf8_lossy(&status_out.stdout).to_string();
 
     let diff_out = Command::new("git")

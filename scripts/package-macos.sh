@@ -29,6 +29,8 @@ fi
 echo "==> 3/4 Embedding lila binary and built-in skills into ${APP_BUNDLE}..."
 RESOURCES_DIR="${APP_BUNDLE}/Contents/Resources"
 mkdir -p "${RESOURCES_DIR}"
+mkdir -p "${RESOURCES_DIR}/Licenses"
+cp "${ROOT_DIR}"/apps/desktop/assets/fonts/*-OFL.txt "${RESOURCES_DIR}/Licenses/"
 cp "${ROOT_DIR}/target/release/lila" "${RESOURCES_DIR}/lila"
 chmod +x "${RESOURCES_DIR}/lila"
 rm -rf "${RESOURCES_DIR}/skills"

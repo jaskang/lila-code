@@ -1,13 +1,6 @@
 import { computed, Text, View } from "nsh";
 import { Button, Popover, Progress, Separator } from "nsh-longbridge";
-import {
-  appMode,
-  quota,
-  quotaLoading,
-  refreshQuota,
-  selectedModelOption,
-  settingsTab,
-} from "../store";
+import { quota, quotaLoading, refreshQuota, selectedModelOption, openSettings } from "../store";
 import type { QuotaBucket } from "../types";
 
 export function formatResetCountdown(iso?: string | null): string {
@@ -34,9 +27,9 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
   const pct = () => Math.round(props.bucket().remaining_fraction * 100);
   const toneClass = () =>
     pct() <= 5
-      ? "text-destructive"
+      ? "text-destructive-foreground"
       : pct() <= 20
-        ? "text-warning"
+        ? "text-warning-foreground"
         : "text-foreground";
   const barClass = () =>
     pct() <= 5 ? "bg-destructive" : pct() <= 20 ? "bg-warning" : "bg-foreground/70";
@@ -45,12 +38,10 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
   return (
     <View class="gap-1.5">
       <View class="flex-row items-center justify-between">
-        <Text class="text-xs text-muted-foreground">
-          {windowLabel(props.bucket().window)}
-        </Text>
+        <Text class="text-xs text-muted-foreground">{windowLabel(props.bucket().window)}</Text>
         <View class="flex-row items-center gap-2">
           <If when={resetText().length > 0}>
-            <Text class="text-xs text-muted-foreground/70">{resetText()}</Text>
+            <Text class="text-xs text-muted-foreground">{resetText()}</Text>
           </If>
           <Text class={`text-xs font-medium ${toneClass()}`}>{pct()}%</Text>
         </View>
@@ -71,8 +62,7 @@ export function QuotaPopover() {
     }
     if (q.agy.available) {
       const b5h =
-        q.agy.groups[0]?.buckets.find((b) => b.window === "5h") ??
-        q.agy.groups[0]?.buckets[0];
+        q.agy.groups[0]?.buckets.find((b) => b.window === "5h") ?? q.agy.groups[0]?.buckets[0];
       if (b5h) return `AGY ${Math.round(b5h.remaining_fraction * 100)}%`;
     }
     if (q.codex.available) {
@@ -91,6 +81,10 @@ export function QuotaPopover() {
           variant="ghost"
           size="xs"
           loading={quotaLoading()}
+          icon={summaryLabel() === "额度" ? "activity" : undefined}
+          iconOnly={summaryLabel() === "额度"}
+          accessibilityLabel="查看额度"
+          tooltip="查看额度"
           class="text-muted-foreground"
         >
           {summaryLabel()}
@@ -152,10 +146,7 @@ export function QuotaPopover() {
           size="xs"
           class="justify-between text-muted-foreground"
           iconEnd="arrow-right"
-          onPress={() => {
-            settingsTab.set("usage");
-            appMode.set("settings");
-          }}
+          onPress={() => openSettings("usage")}
         >
           完整用量统计
         </Button>

@@ -32,6 +32,9 @@ use crate::runtime::{
 use crate::skills::SkillRegistry;
 use crate::store::Store;
 
+mod chat;
+mod spaces;
+
 pub trait NotificationSink: Send + Sync {
     fn notify(&self, title: &str, body: &str, task_id: Option<&str>);
 }
@@ -58,6 +61,7 @@ pub struct CoreService {
     quota_cache: RwLock<Option<QuotaSnapshot>>,
     local_agents_cache: RwLock<Option<Vec<LocalAgentStatus>>>,
     events_tx: broadcast::Sender<EventEnvelope>,
+    relays: std::sync::Mutex<HashMap<String, chat::Relay>>,
     active_workers: Mutex<HashMap<String, Arc<dyn RuntimeSession>>>,
     runtime_approvals: Mutex<HashMap<String, PendingRuntimeApproval>>,
     gate_waiters: Mutex<HashMap<String, oneshot::Sender<HumanGate>>>,
@@ -107,6 +111,7 @@ impl CoreService {
             quota_cache: RwLock::new(None),
             local_agents_cache: RwLock::new(None),
             events_tx,
+            relays: Default::default(),
             active_workers: Mutex::new(HashMap::new()),
             runtime_approvals: Mutex::new(HashMap::new()),
             gate_waiters: Mutex::new(HashMap::new()),
@@ -125,6 +130,9 @@ impl CoreService {
             let _ = self
                 .store
                 .update_worker_status(&wid, WorkerStatus::Closed, None);
+        }
+        for job in self.relays.lock().unwrap().values() {
+            job.cancel.send_replace(true);
         }
         self.runtime_approvals.lock().await.clear();
         self.gate_waiters.lock().await.clear();
@@ -162,6 +170,9 @@ impl CoreService {
     }
 
     pub fn upsert_profile(&self, req: UpsertProfileRequest) -> Result<AgentProfile> {
+        if req.id.starts_with("chat:") {
+            bail!("此标识已保留给群聊角色")
+        }
         self.store.upsert_profile(AgentProfile {
             id: req.id,
             display_name: req.display_name,
@@ -277,7 +288,10 @@ impl CoreService {
         }
     }
 
-    pub async fn update_runtime_paths(&self, req: RuntimePathsRequest) -> Result<RuntimePathsResponse> {
+    pub async fn update_runtime_paths(
+        &self,
+        req: RuntimePathsRequest,
+    ) -> Result<RuntimePathsResponse> {
         if let Some(agy) = req.agy_bin.filter(|s| !s.trim().is_empty()) {
             self.store.set_kv("runtime.agy_bin", &agy)?;
             *self.agy_bin.write().await = agy;
@@ -356,7 +370,11 @@ impl CoreService {
             .map(|(skill, content)| SkillContentResponse { skill, content }))
     }
 
-    pub fn clone_skill(&self, skill_name: &str, req: CloneSkillRequest) -> Result<CloneSkillResponse> {
+    pub fn clone_skill(
+        &self,
+        skill_name: &str,
+        req: CloneSkillRequest,
+    ) -> Result<CloneSkillResponse> {
         let normalized = skill_name.trim().trim_start_matches('/');
         if normalized.is_empty()
             || normalized.contains('/')
@@ -380,8 +398,9 @@ impl CoreService {
 
         let (target_dir, target_scope) = match req.scope.as_str() {
             "repository" => {
-                let root = repo_root
-                    .ok_or_else(|| anyhow!("project_id is required to clone skill into repository"))?;
+                let root = repo_root.ok_or_else(|| {
+                    anyhow!("project_id is required to clone skill into repository")
+                })?;
                 (
                     root.join(".agents").join("skills").join(normalized),
                     SkillScope::Repository,
@@ -433,8 +452,30 @@ impl CoreService {
         self.store.list_projects()
     }
 
+    fn require_inactive(&self, id: &str, removing_project: bool) -> Result<()> {
+        let (_, overview, main) = self.store.space_of(id)?;
+        if overview || (main && !removing_project) {
+            bail!("保留项目群聊和空间概览")
+        }
+        if self.relays.lock().unwrap().contains_key(id)
+            || !self.list_gates(Some(id), true)?.is_empty()
+            || self.list_workers(id)?.iter().any(|w| {
+                matches!(
+                    w.status,
+                    WorkerStatus::Starting | WorkerStatus::Running | WorkerStatus::WaitingApproval
+                )
+            })
+        {
+            bail!("请先停止运行并处理待确认事项")
+        }
+        Ok(())
+    }
+
     pub async fn delete_project(&self, project_id: &str) -> Result<()> {
         let tasks = self.store.list_tasks(Some(project_id))?;
+        for t in &tasks {
+            self.require_inactive(&t.id, true)?;
+        }
         for t in tasks {
             let workers = self.store.list_workers(&t.id)?;
             for w in workers {
@@ -482,6 +523,9 @@ impl CoreService {
     }
 
     pub fn update_task(&self, task_id: &str, req: UpdateTaskRequest) -> Result<Task> {
+        if req.status == Some(TaskStatus::Archived) {
+            self.require_inactive(task_id, false)?;
+        }
         let task = self
             .store
             .update_task(task_id, req.title, req.status, req.active_skill)?;
@@ -497,6 +541,7 @@ impl CoreService {
     }
 
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
+        self.require_inactive(task_id, false)?;
         let workers = self.store.list_workers(task_id)?;
         for w in workers {
             let _ = self.close_worker(&w.id).await;
@@ -567,7 +612,10 @@ impl CoreService {
             self.config.mcp_bridge_bin.as_ref(),
         ) {
             let mut env = HashMap::new();
-            env.insert("LILA_AUTH_TOKEN".to_string(), self.config.auth_token.clone());
+            env.insert(
+                "LILA_AUTH_TOKEN".to_string(),
+                self.config.auth_token.clone(),
+            );
             mcp_servers.push(McpServerSpec {
                 name: "lila".to_string(),
                 command: bridge_bin.to_string_lossy().to_string(),
@@ -592,12 +640,12 @@ impl CoreService {
         let active_skill_note = task
             .active_skill
             .as_deref()
-            .and_then(|name| self.skills.read_skill(Some(Path::new(&task.workspace_path)), name))
+            .and_then(|name| {
+                self.skills
+                    .read_skill(Some(Path::new(&task.workspace_path)), name)
+            })
             .map(|(summary, body)| {
-                format!(
-                    "\n\nActive Task Skill (`/{}`):\n{}\n",
-                    summary.name, body
-                )
+                format!("\n\nActive Task Skill (`/{}`):\n{}\n", summary.name, body)
             })
             .unwrap_or_default();
 
@@ -665,9 +713,23 @@ impl CoreService {
                     .store
                     .get_provider_credentials(provider_id, Some(&profile.model))?
                     .ok_or_else(|| anyhow!("model provider not found: {provider_id}"))?;
+                if profile.id.starts_with("chat:") {
+                    let jobs = self.relays.lock().unwrap();
+                    if jobs
+                        .get(&task.id)
+                        .and_then(|job| job.endpoints.get(provider_id))
+                        != Some(&creds.base_url)
+                    {
+                        bail!("服务商地址已改变，请重新确认")
+                    }
+                }
                 ApiProviderSession::launch(
                     creds,
-                    launch_spec.developer_instructions,
+                    if profile.id.starts_with("chat:") {
+                        Some("只处理本次提供的文本。你无法读取仓库或运行工具，不声称已执行本地操作。".into())
+                    } else {
+                        launch_spec.developer_instructions
+                    },
                     api_initial_history,
                     rt_tx,
                 )
@@ -727,7 +789,10 @@ impl CoreService {
         };
 
         let user_body = if rest.is_empty() {
-            format!("Execute the `/{}` workflow for the current task.", summary.name)
+            format!(
+                "Execute the `/{}` workflow for the current task.",
+                summary.name
+            )
         } else {
             rest.to_string()
         };
@@ -880,7 +945,10 @@ impl CoreService {
             )
             .await
         {
-            let msg = format!("Failed to launch {} ({}): {err}", profile.display_name, profile.model);
+            let msg = format!(
+                "Failed to launch {} ({}): {err}",
+                profile.display_name, profile.model
+            );
             warn!(worker_id = %worker.id, "{msg}");
             let _ = self
                 .store
@@ -905,10 +973,7 @@ impl CoreService {
             return Err(anyhow!(msg));
         }
 
-        let updated = self
-            .store
-            .get_worker(&worker.id)?
-            .unwrap_or(worker.clone());
+        let updated = self.store.get_worker(&worker.id)?.unwrap_or(worker.clone());
 
         if let Some(prompt) = req.initial_prompt {
             self.send_worker_prompt(&worker.id, &prompt, false).await?;
@@ -1001,7 +1066,9 @@ impl CoreService {
                 .map(|v| v.is_empty())
                 .unwrap_or(false)
             {
-                let _ = self.store.set_task_status(&gate.task_id, TaskStatus::Active);
+                let _ = self
+                    .store
+                    .set_task_status(&gate.task_id, TaskStatus::Active);
             }
             let _ = self.emit(
                 Some(gate.task_id.clone()),
@@ -1190,19 +1257,26 @@ impl CoreService {
         prompt: &str,
         steer: bool,
     ) -> Result<()> {
-        self.send_worker_prompt_with_overrides(
-            worker_id,
-            prompt,
-            steer,
-            PromptOverrides::default(),
-        )
-        .await
+        self.send_worker_prompt_with_overrides(worker_id, prompt, steer, PromptOverrides::default())
+            .await
     }
 
     pub async fn send_worker_prompt_with_overrides(
         self: &Arc<Self>,
         worker_id: &str,
         prompt: &str,
+        steer: bool,
+        overrides: PromptOverrides,
+    ) -> Result<()> {
+        self.dispatch_prompt(worker_id, prompt, Some(prompt), steer, overrides)
+            .await
+    }
+
+    async fn dispatch_prompt(
+        self: &Arc<Self>,
+        worker_id: &str,
+        prompt: &str,
+        public: Option<&str>,
         steer: bool,
         overrides: PromptOverrides,
     ) -> Result<()> {
@@ -1222,17 +1296,18 @@ impl CoreService {
             .get_task(&worker.task_id)?
             .ok_or_else(|| anyhow!("task not found: {}", worker.task_id))?;
 
-        // Persist user prompt so chat history survives restarts and task switches
-        let _ = self.emit(
-            Some(worker.task_id.clone()),
-            CoreEvent::WorkerMessageDelta {
-                task_id: worker.task_id.clone(),
-                worker_id: worker_id.to_string(),
-                role: "user".to_string(),
-                chunk: prompt.to_string(),
-                is_thought: false,
-            },
-        );
+        if let Some(text) = public {
+            self.emit(
+                Some(worker.task_id.clone()),
+                CoreEvent::WorkerMessageDelta {
+                    task_id: worker.task_id.clone(),
+                    worker_id: worker_id.to_string(),
+                    role: "user".to_string(),
+                    chunk: text.to_string(),
+                    is_thought: false,
+                },
+            )?;
+        }
 
         let expanded_prompt = self.expand_skill_prompt(&task, prompt);
 
@@ -1315,12 +1390,22 @@ impl CoreService {
         task_id: &str,
         req: WriteArtifactRequest,
     ) -> Result<(ArtifactSummary, ArtifactVersion)> {
-        let (summary, ver) = self.store.write_artifact(
+        self.write_artifact_from(task_id, req, None)
+    }
+
+    pub fn write_artifact_from(
+        &self,
+        task_id: &str,
+        req: WriteArtifactRequest,
+        base: Option<i64>,
+    ) -> Result<(ArtifactSummary, ArtifactVersion)> {
+        let (summary, ver) = self.store.write_artifact_from(
             task_id,
             &req.name,
             req.content,
             req.author.clone(),
             req.change_summary.clone(),
+            base,
         )?;
         let _ = self.emit(
             Some(task_id.to_string()),
@@ -1378,6 +1463,12 @@ impl CoreService {
         task_id: &str,
         req: CreateGateRequest,
     ) -> Result<HumanGate> {
+        let mut versions = serde_json::Map::new();
+        for name in &req.artifact_refs {
+            if let Some(doc) = self.read_artifact(task_id, name, None)? {
+                versions.insert(name.clone(), Value::from(doc.version));
+            }
+        }
         let gate = self.store.create_gate_with_id(
             gate_id,
             task_id.to_string(),
@@ -1387,12 +1478,13 @@ impl CoreService {
             req.summary.clone(),
             req.artifact_refs,
             req.options,
-            Value::Null,
+            serde_json::json!({"artifact_versions": versions}),
         )?;
         let _ = self
             .store
             .set_task_status(task_id, TaskStatus::WaitingHuman);
-        self.notifier.notify(&req.title, &req.summary, Some(task_id));
+        self.notifier
+            .notify(&req.title, &req.summary, Some(task_id));
         let _ = self.emit(
             Some(task_id.to_string()),
             CoreEvent::GateCreated {
@@ -1428,15 +1520,39 @@ impl CoreService {
         self.store.list_gates(task_id, pending_only)
     }
 
-    pub async fn resolve_gate(
-        &self,
-        gate_id: &str,
-        req: ResolveGateRequest,
-    ) -> Result<HumanGate> {
+    pub async fn resolve_gate(&self, gate_id: &str, req: ResolveGateRequest) -> Result<HumanGate> {
+        let gate = self
+            .store
+            .get_gate(gate_id)?
+            .ok_or_else(|| anyhow!("审批不存在"))?;
+        let option = req.decision_option.as_deref().unwrap_or("").to_lowercase();
+        let status = if gate.kind == GateKind::HumanReview && req.status == GateStatus::Approved {
+            match option.as_str() {
+                "reject" | "deny" | "decline" | "拒绝" | "打回" => GateStatus::Rejected,
+                "" | "approve" | "approve & implement" | "批准" | "批准继续" => {
+                    GateStatus::Approved
+                }
+                _ => GateStatus::RevisionRequested,
+            }
+        } else {
+            req.status
+        };
+        if status == GateStatus::Pending {
+            bail!("请选择审批结果")
+        }
+        if status == GateStatus::Approved
+            && gate.kind == GateKind::HumanReview
+            && gate
+                .artifact_refs
+                .iter()
+                .any(|name| !gate.metadata["artifact_versions"][name].is_i64())
+        {
+            bail!("存在未固定版本的文档，请要求重新送审")
+        }
         let resolved = self.store.resolve_gate(
             gate_id,
             req.expected_version,
-            req.status,
+            status,
             req.decision_option.clone(),
             req.decision_comment.clone(),
         )?;
@@ -1466,9 +1582,9 @@ impl CoreService {
                     warn!(gate_id = %gate_id, "failed to forward approval to runtime: {err}");
                 }
             }
-            let _ = self
-                .store
-                .update_worker_status(&pending.worker_id, WorkerStatus::Running, None);
+            let _ =
+                self.store
+                    .update_worker_status(&pending.worker_id, WorkerStatus::Running, None);
             let _ = self.emit(
                 Some(resolved.task_id.clone()),
                 CoreEvent::WorkerStatusChanged {

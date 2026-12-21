@@ -1,65 +1,60 @@
-import { computed, effect, Scroll, signal, Text, View, type ScrollRef } from "nsh";
+import { Pane } from "./Surfaces";
+import { computed, linkedSignal, effect, Scroll, signal, Text, View, type ScrollRef } from "nsh";
 import {
   Button,
   DropdownMenu,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuItem,
   Icon,
   Input,
+  Separator,
   ResizablePanel,
   ResizablePanelGroup,
-  Separator,
   Spinner,
   Textarea,
 } from "nsh-longbridge";
 import {
+  activeProject,
+  coreBootNote,
+  dialog,
+  focusGate,
+  newTopic,
+  togglePanel,
   artifactCompareFrom,
   artifacts,
-  attachedSkill,
-  commandPaletteOpen,
   compareArtifactWithVersion,
   copyToClipboard,
-  ensureAndSendPrompt,
   gates,
   gitDiff,
-  inspectorWidth,
-  interruptActiveWorker,
   loadTaskDetails,
   openActiveProjectInIde,
-  pickAndAddProject,
-  projects,
-  removeTask,
   resolveHumanGate,
   rightPaneOpen,
   rightTab,
   saveHumanArtifactEdit,
   selectArtifact,
-  selectedAccessLevel,
   selectedArtifactDiff,
   selectedArtifactName,
   selectedArtifactVersion,
   selectedArtifactVersions,
-  selectedModelOption,
   selectedTaskId,
-  selectedWorkerId,
-  selectWorker,
   showArtifactDiff,
   showThoughts,
   sidebarOpen,
-  skills,
   tasks,
   workers,
   workerStreams,
   type RightTab,
 } from "../store";
 import type { StreamEntry } from "../types";
-import { BrandMark } from "./BrandMark";
+import { SpaceOverview } from "./SpaceOverview";
 import { MarkdownView } from "./MarkdownView";
-import { ModelPickerPopover } from "./ModelPickerPopover";
-import { QuotaPopover } from "./QuotaPopover";
 import { RichDiffView } from "./RichDiffView";
-import { WelcomeSetup } from "./WelcomeSetup";
+import { archiveTopic, busy as isRunning, members } from "../chat";
+import { Avatar, Members } from "./Members";
+import { ChildControls } from "./ChildControls";
+import { Composer } from "./Composer";
 
 function accessLabel(level: string): string {
   if (level === "read-only") return "只读";
@@ -105,24 +100,30 @@ function groupStreamEntries(entries: StreamEntry[]): StreamSegment[] {
   return out;
 }
 
-const QUICK_PROMPTS: Array<{ title: string; subtitle: string; prompt: string }> = [
-  {
-    title: "理解仓库架构",
-    subtitle: "快速梳理核心模块、数据流与关键入口",
-    prompt: "请先调研当前仓库的目录结构、核心模块与数据流，并把结论整理成清晰的架构说明。",
-  },
-  {
-    title: "审查当前改动",
-    subtitle: "检查潜在 Bug、边界条件与回归风险",
-    prompt: "请审查当前工作区的代码改动，按严重级别列出潜在 Bug、安全隐患与改进建议。",
-  },
-];
-
 export function WorkspaceView() {
-  const promptText = signal("");
+  const width = signal(1000);
+  const reviewWidth = signal(400);
+  const narrow = computed(() => width() < 850);
+  const childId = linkedSignal(() => {
+    selectedTaskId();
+    return "" as string;
+  });
+  const follow = linkedSignal(() => {
+    selectedTaskId();
+    return true as boolean;
+  });
+  const overview = computed(() => !!activeProject()?.overview);
+  const selectWorker = (w: { id: string }) => {
+    childId.set(w.id);
+    rightPaneOpen.set(false);
+  };
   const gateComments = signal<Record<string, string>>({});
   const expandedToolGroups = signal<Record<string, boolean>>({});
-  const editingArtifact = signal(false);
+  const editingArtifact = linkedSignal(() => {
+    selectedTaskId();
+    selectedArtifactName();
+    return false as boolean;
+  });
   const artifactDraft = signal("");
   const artifactChangeSummary = signal("");
   const savingArtifact = signal(false);
@@ -132,6 +133,7 @@ export function WorkspaceView() {
   const isRejectOption = (label: string): boolean => {
     const low = label.trim().toLowerCase();
     return (
+      low.includes("deny") ||
       low.includes("reject") ||
       low.includes("decline") ||
       low.includes("cancel") ||
@@ -142,67 +144,90 @@ export function WorkspaceView() {
   };
 
   const activeTask = computed(() => tasks().find((t) => t.id === selectedTaskId()) ?? null);
-  const activeWorker = computed(() => workers().find((w) => w.id === selectedWorkerId()) ?? null);
-
-  // Child workers delegated by the currently viewed worker (rendered inline as delegation cards)
-  const delegatedChildren = computed(() => {
-    const wid = selectedWorkerId();
-    if (!wid) return [];
-    return workers().filter((w) => w.parent_worker_id === wid);
+  const title = computed(() => {
+    const project = activeProject();
+    if (!project) return "";
+    if (project.overview) return "空间概览";
+    const topic = activeTask()?.title ?? "新话题";
+    return !sidebarOpen() && topic !== project.name ? `${project.name} / ${topic}` : topic;
   });
-
+  const delegatedChildren = computed(() =>
+    workers().filter((w) => w.parent_worker_id && !childId()),
+  );
   const pendingGates = computed(() => {
     const tid = selectedTaskId();
     if (!tid) return [];
-    return gates().filter((g) => g.task_id === tid && g.status === "pending");
+    const focus = focusGate();
+    return gates()
+      .filter((g) => g.task_id === tid && g.status === "pending")
+      .sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
   });
 
-  const visibleStream = computed(() => {
-    const wid = selectedWorkerId();
-    if (!wid) return [];
-    const list = workerStreams()[wid] ?? [];
-    return showThoughts() ? list : list.filter((e) => !e.isThought);
-  });
-
+  const visibleStream = computed(() =>
+    workers()
+      .filter((w) => (childId() ? w.id === childId() : !w.parent_worker_id))
+      .flatMap((w) =>
+        (workerStreams()[w.id] ?? [])
+          .filter((e) => showThoughts() || !e.isThought)
+          .map((e) => ({ ...e, workerId: w.id })),
+      )
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)),
+  );
+  const empty = computed(
+    () =>
+      !childId() &&
+      !visibleStream().length &&
+      !pendingGates().length &&
+      !delegatedChildren().length &&
+      !isRunning(),
+  );
   const streamSegments = computed(() => groupStreamEntries(visibleStream()));
-  const isRunning = computed(() => activeWorker()?.status === "running");
-
   const changedFileCount = computed(() => {
     const st = gitDiff()?.status_short?.trim();
     if (!st) return 0;
     return st.split("\n").filter((l) => l.trim().length > 0).length;
   });
 
-  const hasInspectorUpdates = computed(
-    () => artifacts().length > 0 || changedFileCount() > 0,
-  );
-
-  // Auto-scroll smoothly as streaming chunks arrive
-  effect(() => {
-    const list = visibleStream();
-    const lastLen = list.length > 0 ? list[list.length - 1].text.length : 0;
-    const running = isRunning();
-    if ((list.length > 0 || running) && streamScrollRef) {
-      streamScrollRef.scrollToEnd({ animated: false });
-    }
-    void lastLen;
-  });
-
-  const handleSend = async (steer = false) => {
-    const val = promptText().trim();
-    if (!val) return;
-    promptText.set("");
-    await ensureAndSendPrompt(val, steer);
+  const jump = () => {
+    follow.set(false);
+    streamScrollRef?.scrollTo({ y: 0, animated: false });
   };
 
+  let lastY = 0;
+  let scheduled = false;
+  const followAfterLayout = () => {
+    if (scheduled || !follow()) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      if (follow()) streamScrollRef?.scrollToEnd({ animated: false });
+    }, 16);
+  };
+  effect(() => {
+    const id = focusGate();
+    if (id)
+      setTimeout(() => {
+        if (focusGate() === id) jump();
+      }, 20);
+  });
+  effect(() => {
+    selectedTaskId();
+    childId();
+    lastY = 0;
+  });
+  effect(() => {
+    if (visibleStream().length && follow()) followAfterLayout();
+  });
   const toggleToolGroup = (id: string) => {
     const cur = expandedToolGroups();
     expandedToolGroups.set({ ...cur, [id]: !cur[id] });
   };
 
+  let editBase = 0;
   const startArtifactEdit = () => {
     const cur = selectedArtifactVersion();
     if (!cur) return;
+    editBase = cur.version;
     artifactDraft.set(cur.content);
     artifactChangeSummary.set("");
     editingArtifact.set(true);
@@ -213,7 +238,12 @@ export function WorkspaceView() {
     const name = selectedArtifactName();
     if (!name) return;
     savingArtifact.set(true);
-    const ok = await saveHumanArtifactEdit(name, artifactDraft(), artifactChangeSummary());
+    const ok = await saveHumanArtifactEdit(
+      name,
+      artifactDraft(),
+      artifactChangeSummary(),
+      editBase,
+    );
     savingArtifact.set(false);
     if (ok) {
       editingArtifact.set(false);
@@ -222,72 +252,50 @@ export function WorkspaceView() {
   };
 
   const conversationPane = () => (
-    <View class="flex-1 overflow-hidden">
-      {/* Multi-Agent Worker Switcher (only shown when >1 agent participates) */}
-      <If when={workers().length > 1}>
-        <View class="border-b border-border/50">
-          <View class="mx-auto w-full max-w-[700px] flex-row flex-wrap items-center gap-1.5 px-7 py-2">
-            <Text class="mr-1 text-xs text-muted-foreground/70">协作会话</Text>
-            <Each of={workers()} key={(w) => w.id}>
-              {(w) => {
-                const active = () => selectedWorkerId() === w().id;
-                return (
-                  <View
-                    class={`flex-row items-center gap-1.5 rounded-lg px-2.5 py-1 ${
-                      active() ? "bg-secondary" : "hover:bg-surface"
-                    }`}
-                    onPress={() => selectWorker(w())}
-                  >
-                    <View class={`h-1.5 w-1.5 rounded-full ${workerDotClass(w().status)}`} />
-                    <Text
-                      class={`text-xs ${
-                        active() ? "font-medium text-foreground" : "text-muted-foreground"
-                      }`}
-                    >
-                      {w().title}
-                    </Text>
-                    <Text class="text-xs text-muted-foreground/70">
-                      {accessLabel(w().access_level)}
-                    </Text>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
-        </View>
+    <View class="flex-1">
+      <If when={!!childId()}>
+        <Button variant="secondary" icon="chevron-left" onPress={() => childId.set("")}>
+          返回群聊
+        </Button>
       </If>
-
-      {/* Scrollable 700px Reading Stream */}
       <Scroll
+        accessibilityLabel="对话消息"
+        onScroll={({ offset, contentSize, size }) => {
+          const y = Math.abs(offset.y);
+          // Growing content moves the bottom without the reader scrolling up.
+          if (contentSize.height - size.height - y < 28) follow.set(true);
+          else if (y + 1 < lastY) follow.set(false);
+          lastY = y;
+        }}
         ref={(r) => {
           streamScrollRef = r;
         }}
         class="flex-1"
-        contentClass={
-          visibleStream().length === 0 && pendingGates().length === 0
-            ? "grow justify-center"
-            : ""
-        }
+        contentClass={empty() && overview() ? "grow justify-center" : ""}
       >
-        <View class="mx-auto w-full max-w-[700px] gap-5 px-7 py-6">
+        <View class="mx-auto w-full max-w-[850px] gap-6 px-6 py-6" onLayout={followAfterLayout}>
           {/* Crisp Human Gate Cards (All Options + Optional Comment) */}
           <Each of={pendingGates()} key={(g) => g.id}>
             {(gate) => {
               const opts = () =>
-                gate().options.length > 0 ? gate().options : ["批准继续", "打回"];
+                gate().kind === "human_review"
+                  ? ["Approve", "Revise", "Reject"]
+                  : gate().options.length
+                    ? gate().options
+                    : ["Approve", "Decline"];
               const commentVal = () => gateComments()[gate().id] ?? "";
               const setCommentVal = (v: string) =>
                 gateComments.set({ ...gateComments(), [gate().id]: v });
               return (
-                <View class="gap-3 rounded-xl border border-warning/40 bg-card p-4">
+                <View class="gap-4 rounded-lg border border-border bg-card p-4 shadow-xs">
                   <View class="gap-1.5">
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2">
                         <View class="h-2 w-2 rounded-full bg-warning" />
                         <Text class="text-sm font-medium text-foreground">{gate().title}</Text>
                       </View>
-                      <View class="rounded-md bg-warning/10 px-2 py-0.5">
-                        <Text class="text-xs font-medium text-warning">
+                      <View class="rounded-sm bg-warning/10 px-2 py-0.5">
+                        <Text class="text-xs font-medium text-warning-foreground">
                           {gate().kind === "permission_approval" ? "权限确认" : "人工审阅"}
                         </Text>
                       </View>
@@ -305,17 +313,23 @@ export function WorkspaceView() {
                             variant="secondary"
                             size="xs"
                             icon="file"
+                            disabled={!gate().metadata?.artifact_versions?.[refName()]}
                             onPress={() => {
                               rightTab.set("artifacts");
                               rightPaneOpen.set(true);
                               const tid = selectedTaskId();
                               const art = artifacts().find((a) => a.name === refName());
-                              if (tid && art) {
-                                void selectArtifact(tid, art.name, art.latest_version);
+                              const version = gate().metadata?.artifact_versions?.[refName()];
+                              if (tid && art && version) {
+                                editingArtifact.set(false);
+                                void selectArtifact(tid, art.name, version, true);
                               }
                             }}
                           >
-                            查看 {refName()}
+                            {refName()} ·{" "}
+                            {gate().metadata?.artifact_versions?.[refName()]
+                              ? `送审 v${gate().metadata?.artifact_versions?.[refName()]}`
+                              : "缺少送审版本"}
                           </Button>
                         )}
                       </Each>
@@ -324,7 +338,7 @@ export function WorkspaceView() {
 
                   <Input
                     size="xs"
-                    placeholder="可选：补充批注或修改建议，将随裁决传回 Agent…"
+                    placeholder="审阅意见（可选）"
                     value={commentVal()}
                     onChange={({ value }) => setCommentVal(value)}
                   />
@@ -332,30 +346,52 @@ export function WorkspaceView() {
                   <View class="flex-row flex-wrap justify-end gap-1.5 pt-0.5">
                     <Each of={opts()} key={(opt) => opt}>
                       {(opt, idx) => {
-                        const reject = () => isRejectOption(opt());
+                        const option = () => gate().metadata?.options?.[idx()];
+                        const revise = () =>
+                          gate().kind === "human_review" &&
+                          /^(revise|request changes|要求修改|修改)$/i.test(opt());
+                        const reject = () =>
+                          isRejectOption(opt()) || !!option()?.kind?.includes("reject");
                         const isPrimary = () => idx() === 0 && !reject();
                         return (
                           <Button
                             variant={isPrimary() ? "default" : "ghost"}
+                            disabled={
+                              !reject() &&
+                              !revise() &&
+                              gate().artifact_refs.some(
+                                (n) => !gate().metadata?.artifact_versions?.[n],
+                              )
+                            }
                             size="xs"
                             class={
                               isPrimary()
                                 ? ""
                                 : reject()
-                                  ? "text-destructive"
+                                  ? "text-destructive-foreground"
                                   : "text-muted-foreground"
                             }
                             onPress={() => {
                               const note = commentVal().trim() || undefined;
                               void resolveHumanGate(
                                 gate(),
-                                reject() ? "rejected" : "approved",
-                                opt(),
+                                reject()
+                                  ? "rejected"
+                                  : revise()
+                                    ? "revision_requested"
+                                    : "approved",
+                                option()?.optionId ?? opt(),
                                 note,
                               );
                             }}
                           >
-                            {opt()}
+                            {opt() === "Approve"
+                              ? "批准"
+                              : revise()
+                                ? "要求修改"
+                                : ["Reject", "Decline"].includes(opt())
+                                  ? "拒绝"
+                                  : opt()}
                           </Button>
                         );
                       }}
@@ -366,72 +402,8 @@ export function WorkspaceView() {
             }}
           </Each>
 
-          {/* Inviting Empty State with Brand Anchor & 1-Click Starters */}
-          <If when={visibleStream().length === 0 && !isRunning()}>
-            <View class="gap-6 py-8">
-              <View class="gap-3">
-                <BrandMark size="md" />
-                <View class="gap-1">
-                  <Text class="text-xl font-semibold text-foreground">
-                    {activeTask()?.title ?? "准备开始"}
-                  </Text>
-                  <Text class="text-sm text-muted-foreground">
-                    直接在下方输入目标，或点选一个协作流与快捷指令开始。
-                  </Text>
-                </View>
-              </View>
-
-              <If when={skills().length > 0}>
-                <View class="gap-2">
-                  <Text class="text-xs font-medium text-muted-foreground">推荐编排技能</Text>
-                  <View class="gap-2">
-                    <Each of={skills().slice(0, 3)} key={(s) => s.name}>
-                      {(sk) => (
-                        <View
-                          class={`gap-1 rounded-xl border px-4 py-3 ${
-                            attachedSkill() === sk().name
-                              ? "border-ring bg-surface"
-                              : "border-border bg-card hover:bg-surface"
-                          }`}
-                          onPress={() => attachedSkill.set(sk().name)}
-                        >
-                          <View class="flex-row items-center justify-between">
-                            <Text class="font-mono text-xs font-medium text-foreground">
-                              /{sk().name}
-                            </Text>
-                            <Text class="text-xs text-muted-foreground/75">
-                              {attachedSkill() === sk().name ? "已选中" : "点选挂载"}
-                            </Text>
-                          </View>
-                          <If when={Boolean(sk().description)}>
-                            <Text class="text-xs leading-relaxed text-muted-foreground">
-                              {sk().description}
-                            </Text>
-                          </If>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              </If>
-
-              <View class="gap-2">
-                <Text class="text-xs font-medium text-muted-foreground">快速开始</Text>
-                <View class="flex-row gap-2.5">
-                  {QUICK_PROMPTS.map((item) => (
-                    <View
-                      class="flex-1 gap-1 rounded-xl border border-border bg-card px-3.5 py-3 hover:bg-surface"
-                      onPress={() => void ensureAndSendPrompt(item.prompt, false)}
-                    >
-                      <Text class="text-xs font-medium text-foreground">{item.title}</Text>
-                      <Text class="text-xs leading-relaxed text-muted-foreground">
-                        {item.subtitle}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            </View>
+          <If when={empty() && overview()}>
+            <SpaceOverview />
           </If>
 
           {/* Messages, Collapsible Tool Step Groups & Errors */}
@@ -442,13 +414,15 @@ export function WorkspaceView() {
                 <If when={seg().kind === "tool_group"}>
                   {(() => {
                     const entries = () =>
-                      seg().kind === "tool_group" ? (seg() as { entries: StreamEntry[] }).entries : [];
+                      seg().kind === "tool_group"
+                        ? (seg() as { entries: StreamEntry[] }).entries
+                        : [];
                     const isExpanded = () => Boolean(expandedToolGroups()[seg().id]);
                     const hasRunning = () => entries().some((e) => e.text.includes("running"));
                     return (
-                      <View class="overflow-hidden rounded-xl border border-border/80 bg-surface/55">
+                      <View class="overflow-hidden rounded-xl border border-border bg-muted">
                         <View
-                          class="flex-row items-center justify-between px-3 py-2 hover:bg-surface"
+                          class="flex-row items-center justify-between px-3 py-2 hover:bg-accent"
                           onPress={() => toggleToolGroup(seg().id)}
                         >
                           <View class="flex-row items-center gap-2">
@@ -458,7 +432,7 @@ export function WorkspaceView() {
                                 <Icon
                                   name="circle-check"
                                   size="xs"
-                                  class="text-success/80"
+                                  class="text-success-foreground"
                                 />
                               }
                             >
@@ -477,7 +451,7 @@ export function WorkspaceView() {
                           />
                         </View>
                         <If when={isExpanded()}>
-                          <View class="gap-1.5 border-t border-border/60 px-3 py-2">
+                          <View class="gap-1.5 border-t border-border px-3 py-2">
                             <Each of={entries()} key={(e) => e.id}>
                               {(item) => (
                                 <View class="gap-0.5">
@@ -494,7 +468,7 @@ export function WorkspaceView() {
                                     </Text>
                                   </View>
                                   <If when={Boolean(item().toolDetail)}>
-                                    <Text class="pl-3.5 font-mono text-xs text-muted-foreground/80">
+                                    <Text class="pl-3.5 font-mono text-xs text-muted-foreground">
                                       {item().toolDetail ?? ""}
                                     </Text>
                                   </If>
@@ -512,11 +486,12 @@ export function WorkspaceView() {
                 <If when={seg().kind === "entry"}>
                   {(() => {
                     const entry = () => (seg() as { entry: StreamEntry }).entry;
+                    const author = () => workers().find((w) => w.id === entry().workerId);
                     return (
                       <View>
                         <If when={entry().role === "user"}>
                           <View class="flex-row justify-end">
-                            <View class="max-w-[540px] rounded-2xl bg-surface px-4 py-2.5">
+                            <View class="max-w-[85%] rounded-2xl bg-secondary px-4 py-2.5">
                               <Text class="text-sm leading-relaxed text-foreground">
                                 {entry().text}
                               </Text>
@@ -529,44 +504,62 @@ export function WorkspaceView() {
                             <Icon
                               name="triangle-alert"
                               size="xs"
-                              class="mt-0.5 text-destructive"
+                              class="mt-0.5 text-destructive-foreground"
                             />
-                            <Text class="flex-1 text-xs leading-relaxed text-destructive">
+                            <Text class="flex-1 text-xs leading-relaxed text-destructive-foreground">
                               {entry().text}
                             </Text>
                           </View>
                         </If>
 
-                        <If
-                          when={
-                            entry().role !== "user" && !entry().isTool && !entry().isError
-                          }
-                        >
+                        <If when={entry().role !== "user" && !entry().isTool && !entry().isError}>
                           <If
                             when={entry().isThought}
                             else={
                               <View class="gap-2">
-                                <MarkdownView content={entry().text} />
+                                <View class="flex-row items-center gap-2">
+                                  <Avatar name={author()?.title ?? "Lila"} />
+                                  <Text
+                                    class="text-sm font-semibold text-foreground"
+                                    tooltip={author()?.model}
+                                  >
+                                    {author()?.title}
+                                  </Text>
+                                </View>
+                                <View class="pl-10">
+                                  <MarkdownView content={entry().text} />
+                                </View>
                                 <If when={entry().text.trim().length > 0 && !isRunning()}>
-                                  <View class="flex-row items-center gap-1 pt-0.5">
+                                  <View class="flex-row items-center gap-1 pl-10">
                                     <Button
                                       variant="ghost"
                                       size="xs"
                                       icon="copy"
-                                      class="text-muted-foreground/75"
+                                      iconOnly
+                                      accessibilityLabel="复制回复"
+                                      tooltip="复制回复"
+                                      class="text-muted-foreground"
                                       onPress={() =>
                                         void copyToClipboard(entry().text, "已复制回复内容")
                                       }
-                                    >
-                                      复制
-                                    </Button>
+                                    />
+                                    <If when={!overview() && !childId()}>
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        class="text-muted-foreground"
+                                        onPress={() => newTopic(activeProject()?.id, entry().text)}
+                                      >
+                                        转为话题
+                                      </Button>
+                                    </If>
                                   </View>
                                 </If>
                               </View>
                             }
                           >
                             <View class="gap-1 border-l-2 border-border pl-3">
-                              <Text class="text-xs font-medium text-muted-foreground/75">
+                              <Text class="text-xs font-medium text-muted-foreground">
                                 思考过程
                               </Text>
                               <Text class="text-xs leading-relaxed text-muted-foreground">
@@ -586,12 +579,12 @@ export function WorkspaceView() {
           {/* Inline Delegated Sub-Agent Cards (visible in Lead's conversation) */}
           <If when={delegatedChildren().length > 0}>
             <View class="gap-2 pt-1">
-              <Text class="text-xs font-medium text-muted-foreground">已委派协作子 Agent</Text>
+              <Text class="text-xs font-medium text-muted-foreground">协作任务</Text>
               <View class="gap-2">
                 <Each of={delegatedChildren()} key={(c) => c.id}>
                   {(child) => (
                     <View
-                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-surface"
+                      class="flex-row items-center justify-between gap-3 rounded-lg border border-border bg-card shadow-xs px-3.5 py-2.5 hover:bg-accent"
                       onPress={() => selectWorker(child())}
                     >
                       <View class="flex-1 flex-row items-center gap-2.5 overflow-hidden">
@@ -610,11 +603,11 @@ export function WorkspaceView() {
                             <Text class="truncate text-xs font-medium text-foreground">
                               {child().title}
                             </Text>
-                            <Text class="rounded bg-surface px-1.5 py-0.5 text-xs text-muted-foreground">
+                            <Text class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                               {accessLabel(child().access_level)}
                             </Text>
                           </View>
-                          <Text class="truncate font-mono text-xs text-muted-foreground/80">
+                          <Text class="truncate font-mono text-xs text-muted-foreground">
                             {child().model} · {workerStatusLabel(child().status)}
                           </Text>
                         </View>
@@ -634,161 +627,46 @@ export function WorkspaceView() {
               </View>
             </View>
           </If>
-
-          {/* Live Working Indicator */}
-          <If when={isRunning()}>
-            <View class="flex-row items-center gap-2 py-1">
-              <Spinner size="xs" />
-              <Text class="text-xs text-muted-foreground">
-                {activeWorker()?.title ?? selectedModelOption()?.displayName ?? "模型"} 正在处理…
-              </Text>
-            </View>
-          </If>
         </View>
       </Scroll>
-
-      {/* Crisp 700px Focus-Highlighted PromptComposer */}
-      <View class="mx-auto w-full max-w-[700px] px-7 pb-5 pt-2">
-        <View
-          class="gap-2 rounded-2xl border border-border bg-card px-4 py-3"
-          focusWithinStyle={{ borderColor: "var(--ring)" }}
+      <If when={!follow()}>
+        <Button
+          class="mx-auto"
+          variant="secondary"
+          icon="chevron-down"
+          size="xs"
+          onPress={() => {
+            follow.set(true);
+            streamScrollRef?.scrollToEnd();
+          }}
         >
-          <If when={Boolean(attachedSkill())}>
-            <View class="flex-row items-center gap-1.5">
-              <View class="flex-row items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-0.5">
-                <Text class="font-mono text-xs font-medium text-primary">
-                  /{attachedSkill() ?? ""}
-                </Text>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  iconOnly
-                  icon="x"
-                  accessibilityLabel="移除技能"
-                  onPress={() => attachedSkill.set(null)}
-                />
-              </View>
-              <Text class="text-xs text-muted-foreground/80">发送时自动注入完整技能流程</Text>
-            </View>
-          </If>
-
-          <Textarea
-            variant="unstyled"
-            size="sm"
-            submitBehavior="submit"
-            placeholder={
-              isRunning()
-                ? "输入补充指示，点击「插话」实时纠偏…"
-                : "描述你想完成的任务…（Enter 发送，Shift+Enter 换行）"
-            }
-            value={promptText()}
-            onChange={({ value }) => promptText.set(value)}
-            onSubmit={() => void handleSend(isRunning())}
-          />
-
-          <View class="flex-row items-center justify-between pt-0.5">
-            <View class="flex-row items-center gap-1.5">
-              {/* Model Family Picker + Reasoning Effort Slider + GPT Fast Mode Toggle */}
-              <ModelPickerPopover />
-
-              {/* Clean Access Permission Toggle (Write vs Read-only) */}
-              <Button
-                variant="ghost"
-                size="xs"
-                class="text-muted-foreground"
-                tooltip={
-                  selectedAccessLevel() === "read-only"
-                    ? "当前仅只读模式（点击切换为工作区可写）"
-                    : "当前工作区可写模式（点击切换为仅只读）"
-                }
-                onPress={() =>
-                  selectedAccessLevel.set(
-                    selectedAccessLevel() === "read-only" ? "workspace" : "read-only",
-                  )
-                }
-              >
-                {selectedAccessLevel() === "read-only" ? "只读" : "可写"}
-              </Button>
-
-              <DropdownMenu
-                placement="top"
-                align="start"
-                size="sm"
-                trigger={
-                  <Button variant="ghost" size="xs" icon="tag" class="text-muted-foreground">
-                    技能
-                  </Button>
-                }
-              >
-                <DropdownMenuLabel>选择编排技能（.agents/skills）</DropdownMenuLabel>
-                <Each of={skills()} key={(s) => s.name}>
-                  {(sk) => (
-                    <DropdownMenuItem onSelect={() => attachedSkill.set(sk().name)}>
-                      /{sk().name}
-                      {sk().description ? ` · ${sk().description.slice(0, 20)}…` : ""}
-                    </DropdownMenuItem>
-                  )}
-                </Each>
-              </DropdownMenu>
-
-              <QuotaPopover />
-            </View>
-
-            <View class="flex-row items-center gap-1.5">
-              <If
-                when={isRunning()}
-                else={
-                  <Button
-                    variant="default"
-                    size="xs"
-                    iconOnly
-                    icon="arrow-right"
-                    disabled={promptText().trim().length === 0}
-                    accessibilityLabel="发送"
-                    tooltip="发送（Enter）"
-                    onPress={() => void handleSend(false)}
-                  />
-                }
-              >
-                <View class="flex-row items-center gap-1.5">
-                  <If when={promptText().trim().length > 0}>
-                    <Button variant="secondary" size="xs" onPress={() => void handleSend(true)}>
-                      插话
-                    </Button>
-                  </If>
-                  <Button
-                    variant="destructive"
-                    size="xs"
-                    onPress={() => void interruptActiveWorker()}
-                  >
-                    停止
-                  </Button>
-                </View>
-              </If>
-            </View>
-          </View>
-        </View>
-      </View>
+          回到最新
+        </Button>
+      </If>
+      <If when={!childId()} else={<ChildControls id={childId()} />}>
+        <Composer empty={empty()} />
+        <If when={empty() && !overview()}>
+          <View class="flex-1" />
+        </If>
+      </If>
     </View>
   );
 
   const inspectorPane = () => (
-    <View class="flex-1 bg-background">
-      <View class="h-11 flex-row items-center justify-between border-b border-border px-3">
+    <View class="flex-1">
+      <View desktop={{ windowDrag: true }} class="h-11 flex-row items-center justify-between px-3">
         <View class="flex-row items-center gap-1">
           {(
             [
-              ["artifacts", artifacts().length > 0 ? `工件 ${artifacts().length}` : "工件"],
-              ["diff", changedFileCount() > 0 ? `Diff ${changedFileCount()}` : "Diff"],
-              ["whiteboard", "白板"],
+              ["artifacts", artifacts().length > 0 ? `文档 ${artifacts().length}` : "文档"],
+              ["diff", changedFileCount() > 0 ? `代码改动 ${changedFileCount()}` : "代码改动"],
+              ["whiteboard", "项目概况"],
             ] as Array<[RightTab, string]>
           ).map(([id, label]) => (
             <Button
               variant={rightTab() === id ? "secondary" : "ghost"}
               size="xs"
-              class={
-                rightTab() === id ? "font-medium text-foreground" : "text-muted-foreground"
-              }
+              class={rightTab() === id ? "font-medium text-foreground" : "text-muted-foreground"}
               onPress={() => {
                 rightTab.set(id);
                 editingArtifact.set(false);
@@ -805,8 +683,8 @@ export function WorkspaceView() {
           size="xs"
           iconOnly
           icon="x"
-          accessibilityLabel="关闭检查器"
-          tooltip="收起检查器 (⌘I)"
+          accessibilityLabel="关闭审阅"
+          tooltip="收起审阅 (⌘I)"
           onPress={() => rightPaneOpen.set(false)}
         />
       </View>
@@ -820,9 +698,7 @@ export function WorkspaceView() {
                 {(art) => (
                   <View
                     class={`flex-row items-center justify-between rounded-lg px-2.5 py-1.5 ${
-                      selectedArtifactName() === art().name
-                        ? "bg-surface"
-                        : "hover:bg-surface/60"
+                      selectedArtifactName() === art().name ? "bg-muted" : "hover:bg-accent"
                     }`}
                     onPress={() => {
                       editingArtifact.set(false);
@@ -834,12 +710,10 @@ export function WorkspaceView() {
                   >
                     <View class="flex-row items-center gap-1.5 overflow-hidden">
                       <Icon name="file" size="xs" class="text-muted-foreground" />
-                      <Text class="truncate text-xs font-medium text-foreground">
-                        {art().name}
-                      </Text>
+                      <Text class="truncate text-xs font-medium text-foreground">{art().name}</Text>
                     </View>
                     <Text class="shrink-0 font-mono text-xs text-muted-foreground">
-                      v{art().latest_version}
+                      最新 v{art().latest_version}
                     </Text>
                   </View>
                 )}
@@ -876,7 +750,7 @@ export function WorkspaceView() {
                               editingArtifact.set(false);
                               const tid = selectedTaskId();
                               const name = selectedArtifactName();
-                              if (tid && name) void selectArtifact(tid, name, ver().version);
+                              if (tid && name) void selectArtifact(tid, name, ver().version, true);
                             }}
                           >
                             {selectedArtifactVersion()?.version === ver().version ? "✓ " : ""}v
@@ -937,6 +811,10 @@ export function WorkspaceView() {
                         variant="ghost"
                         size="xs"
                         class="text-muted-foreground"
+                        disabled={
+                          artifacts().find((a) => a.name === selectedArtifactName())
+                            ?.latest_version !== selectedArtifactVersion()?.version
+                        }
                         onPress={() => startArtifactEdit()}
                       >
                         编辑
@@ -947,20 +825,27 @@ export function WorkspaceView() {
                       size="xs"
                       iconOnly
                       icon="copy"
-                      accessibilityLabel="复制工件内容"
-                      tooltip="复制工件内容"
+                      accessibilityLabel="复制文档内容"
+                      tooltip="复制文档内容"
                       onPress={() =>
                         void copyToClipboard(
                           selectedArtifactVersion()?.content ?? "",
-                          "已复制工件内容",
+                          "已复制文档内容",
                         )
                       }
                     />
                   </View>
                 </View>
 
-                <Text class="text-xs text-muted-foreground/80">
-                  作者：{selectedArtifactVersion()?.author ?? ""}
+                <Text class="text-xs text-muted-foreground">
+                  {pendingGates().some(
+                    (g) =>
+                      g.metadata?.artifact_versions?.[selectedArtifactName() ?? ""] ===
+                      selectedArtifactVersion()?.version,
+                  )
+                    ? "送审版本 · "
+                    : ""}
+                  作者 {selectedArtifactVersion()?.author ?? ""}
                   {selectedArtifactVersion()?.change_summary
                     ? ` · ${selectedArtifactVersion()?.change_summary}`
                     : ""}
@@ -978,18 +863,10 @@ export function WorkspaceView() {
                     <If
                       when={Boolean(selectedArtifactVersion())}
                       else={
-                        <View class="gap-1.5 py-8">
-                          <Text class="text-xs font-medium text-foreground">暂无共享工件</Text>
-                          <Text class="text-xs leading-relaxed text-muted-foreground">
-                            Agent 写入的方案（如 spec.md）、评审意见与验收报告会自动沉淀并保留历史版本 Diff。
-                          </Text>
-                        </View>
+                        <Text class="py-8 text-center text-sm text-muted-foreground">暂无文档</Text>
                       }
                     >
-                      <MarkdownView
-                        content={selectedArtifactVersion()?.content ?? ""}
-                        compact
-                      />
+                      <MarkdownView content={selectedArtifactVersion()?.content ?? ""} compact />
                     </If>
                   }
                 >
@@ -1009,16 +886,12 @@ export function WorkspaceView() {
                 />
                 <Input
                   size="xs"
-                  placeholder="变更摘要（可选，例如：明确接口超时策略）"
+                  placeholder="变更摘要（可选）"
                   value={artifactChangeSummary()}
                   onChange={({ value }) => artifactChangeSummary.set(value)}
                 />
                 <View class="flex-row justify-end gap-1.5">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onPress={() => editingArtifact.set(false)}
-                  >
+                  <Button variant="ghost" size="xs" onPress={() => editingArtifact.set(false)}>
                     取消
                   </Button>
                   <Button
@@ -1027,7 +900,7 @@ export function WorkspaceView() {
                     loading={savingArtifact()}
                     onPress={() => void commitArtifactEdit()}
                   >
-                    保存新版本 (human)
+                    保存新版本
                   </Button>
                 </View>
               </View>
@@ -1039,7 +912,7 @@ export function WorkspaceView() {
       {/* Code Diff Tab with Per-File Collapsible RichDiffView */}
       <If when={rightTab() === "diff"}>
         <View class="flex-1 overflow-hidden">
-          <View class="flex-row items-center justify-between border-b border-border/60 px-3.5 py-2">
+          <View class="flex-row items-center justify-between border-b border-border px-3.5 py-2">
             <Text class="font-mono text-xs text-muted-foreground">
               {gitDiff()?.branch ?? "HEAD"} · {changedFileCount()} 个文件
             </Text>
@@ -1066,9 +939,21 @@ export function WorkspaceView() {
             </View>
           </View>
           <Scroll class="flex-1 px-3.5 py-3">
+            <Text class="mb-3 text-xs leading-relaxed text-muted-foreground">
+              包含整个工作区的未提交改动。未跟踪文件仅显示名称。
+            </Text>
+            <If when={!!gitDiff()?.status_short}>
+              <Text class="mb-3 font-mono text-xs text-foreground">{gitDiff()?.status_short}</Text>
+            </If>
             <RichDiffView
-              diff={gitDiff()?.unified_diff?.trim() || gitDiff()?.status_short?.trim() || ""}
-              emptyText="工作区干净，暂无未提交改动。"
+              diff={gitDiff()?.unified_diff?.trim() || ""}
+              emptyText={
+                !gitDiff()
+                  ? "此项目没有可读取的 Git 工作区"
+                  : changedFileCount()
+                    ? "暂无可显示的行级差异"
+                    : "无未提交改动"
+              }
             />
           </Scroll>
         </View>
@@ -1086,12 +971,7 @@ export function WorkspaceView() {
                 (activeTask()?.whiteboard.open_questions.length ?? 0) > 0
               }
               else={
-                <View class="gap-1.5 py-4">
-                  <Text class="text-xs font-medium text-foreground">任务白板</Text>
-                  <Text class="text-xs leading-relaxed text-muted-foreground">
-                    多 Agent 协作时，共享目标、已拍板决议与待决问题会实时同步在此，减少重复沟通。
-                  </Text>
-                </View>
+                <Text class="py-4 text-center text-sm text-muted-foreground">暂无项目概况</Text>
               }
             >
               <View class="gap-4">
@@ -1135,7 +1015,9 @@ export function WorkspaceView() {
                     <View class="gap-1.5">
                       <Each of={activeTask()?.whiteboard.open_questions ?? []} key={(q) => q}>
                         {(q) => (
-                          <Text class="text-xs leading-relaxed text-warning">? {q()}</Text>
+                          <Text class="text-xs leading-relaxed text-warning-foreground">
+                            ? {q()}
+                          </Text>
                         )}
                       </Each>
                     </View>
@@ -1144,195 +1026,201 @@ export function WorkspaceView() {
               </View>
             </If>
 
-            <View class="gap-2">
-              <Separator />
-              <Text class="text-xs font-medium text-muted-foreground">
-                参与成员（{workers().length}）
-              </Text>
-              <If
-                when={workers().length > 0}
-                else={<Text class="text-xs text-muted-foreground/75">暂无活跃成员</Text>}
-              >
-                <View class="gap-2">
-                  <Each of={workers()} key={(w) => w.id}>
-                    {(w) => (
-                      <View
-                        class="flex-row items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-surface"
-                        onPress={() => selectWorker(w())}
-                      >
-                        <View class="flex-row items-center gap-2 overflow-hidden">
-                          <View
-                            class={`h-1.5 w-1.5 shrink-0 rounded-full ${workerDotClass(w().status)}`}
-                          />
-                          <Text class="truncate text-xs font-medium text-foreground">
-                            {w().title}
-                          </Text>
-                        </View>
-                        <Text class="shrink-0 font-mono text-xs text-muted-foreground">
-                          {accessLabel(w().access_level)} · {w().model}
+            <If when={workers().length > 0}>
+              <View class="gap-2">
+                <Separator />
+                <Text class="text-xs font-medium text-muted-foreground">会话记录</Text>
+                <Each of={workers()} key={(w) => w.id}>
+                  {(w) => (
+                    <View
+                      class="flex-row items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-accent"
+                      onPress={() => selectWorker(w())}
+                    >
+                      <View class="flex-row items-center gap-2 overflow-hidden">
+                        <View
+                          class={`h-1.5 w-1.5 shrink-0 rounded-full ${workerDotClass(w().status)}`}
+                        />
+                        <Text class="truncate text-xs font-medium text-foreground">
+                          {w().title}
                         </Text>
                       </View>
-                    )}
-                  </Each>
-                </View>
-              </If>
-            </View>
+                      <Text class="shrink-0 font-mono text-xs text-muted-foreground">
+                        {accessLabel(w().access_level)} · {w().model}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
           </View>
         </Scroll>
       </If>
     </View>
   );
 
-  return (
-    <View class="flex-1 overflow-hidden">
+  const sideContent = () => (
+    <If when={rightTab() === "members"} else={inspectorPane()}>
+      <Members narrow={narrow()} />
+    </If>
+  );
+
+  const mainPane = () => (
+    <Pane>
+      <View
+        desktop={{ windowDrag: true }}
+        class="h-11 flex-row items-center gap-1 pr-2"
+        style={{ paddingLeft: sidebarOpen() ? 14 : 76 }}
+      >
+        <If when={!sidebarOpen()}>
+          <Button
+            size="xs"
+            variant="ghost"
+            iconOnly
+            icon="chevron-right"
+            accessibilityLabel="展开侧栏"
+            onPress={() => sidebarOpen.set(true)}
+          />
+        </If>
+        <View class="flex-1 flex-row items-center gap-2 overflow-hidden">
+          <Text class="truncate text-sm font-semibold text-foreground">{title()}</Text>
+          <If when={!overview() && !!gitDiff()?.branch}>
+            <Text class="truncate font-mono text-xs text-muted-foreground">
+              {gitDiff()?.branch}
+            </Text>
+          </If>
+        </View>
+        <If when={pendingGates().length > 0}>
+          <Button
+            size="xs"
+            variant="secondary"
+            class="text-warning-foreground"
+            onPress={() => {
+              rightPaneOpen.set(false);
+              jump();
+            }}
+          >
+            待确认 {pendingGates().length}
+          </Button>
+        </If>
+        <If when={!!activeProject() && !overview()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            icon="plus"
+            accessibilityLabel="新话题"
+            tooltip="新话题 (⌘N)"
+            onPress={() => newTopic()}
+          />
+          <View
+            class={`h-9 flex-row items-center gap-1 rounded-lg px-2 ${rightPaneOpen() && rightTab() === "members" ? "bg-secondary" : "hover:bg-accent"}`}
+            onPress={() => togglePanel(true)}
+            role="button"
+            accessibilityLabel="群成员"
+            tooltip="群成员"
+          >
+            <Each of={members().slice(0, 4)} key={(r) => r.id}>
+              {(r) => <Avatar name={r().name} small />}
+            </Each>
+            <If when={!members().length}>
+              <Icon name="user" size="sm" />
+            </If>
+            <If when={members().length > 4}>
+              <Text class="text-xs text-muted-foreground">+{members().length - 4}</Text>
+            </If>
+          </View>
+          <Button
+            variant={rightPaneOpen() && rightTab() !== "members" ? "secondary" : "ghost"}
+            size="sm"
+            icon="file"
+            onPress={() => togglePanel()}
+          >
+            审阅
+          </Button>
+          <DropdownMenu
+            align="end"
+            trigger={
+              <Button
+                variant="ghost"
+                iconOnly
+                icon="ellipsis"
+                size="xs"
+                accessibilityLabel="更多操作"
+              />
+            }
+          >
+            <DropdownMenuItem onSelect={openActiveProjectInIde}>在 IDE 中打开</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => dialog("roles")}>管理空间角色</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => showThoughts.set(!showThoughts())}>
+              {showThoughts() ? "隐藏思考过程" : "显示思考过程"}
+            </DropdownMenuItem>
+            <If when={!!selectedTaskId() && activeProject()?.chat_id !== selectedTaskId()}>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void archiveTopic(selectedTaskId()!)}>
+                归档当前话题
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => dialog("removeTopic", selectedTaskId()!)}>
+                永久删除话题…
+              </DropdownMenuItem>
+            </If>
+          </DropdownMenu>
+        </If>
+      </View>
       <If
-        when={projects().length === 0}
+        when={!!activeProject()}
         else={
-          <View class="flex-1">
-            {/* Calm 44px Header */}
-            <View
-              desktop={{ windowDrag: true }}
-              class="h-[44px] flex-row items-center justify-between border-b border-border/60 px-4"
-              style={{ paddingLeft: sidebarOpen() ? 16 : 82 }}
-            >
-              <View class="flex-1 flex-row items-center gap-2 overflow-hidden">
-                <If when={!sidebarOpen()}>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    iconOnly
-                    icon="chevron-right"
-                    accessibilityLabel="展开侧栏"
-                    tooltip="展开侧栏 (⌘B)"
-                    onPress={() => sidebarOpen.set(true)}
-                  />
-                </If>
-                <Text class="truncate text-sm font-medium text-foreground">
-                  {activeTask()?.title ?? "新对话"}
-                </Text>
-                <If when={Boolean(activeTask()?.branch)}>
-                  <View class="rounded-md bg-surface px-2 py-0.5">
-                    <Text class="font-mono text-xs text-muted-foreground">
-                      {activeTask()?.branch ?? ""}
-                    </Text>
-                  </View>
-                </If>
-                <If when={isRunning()}>
-                  <View class="flex-row items-center gap-1.5 pl-1">
-                    <Spinner size="xs" />
-                    <Text class="text-xs text-muted-foreground">运行中</Text>
-                  </View>
-                </If>
-              </View>
-
-              <View class="flex-row items-center gap-1">
-                <If when={pendingGates().length > 0}>
-                  <View class="mr-1 flex-row items-center gap-1.5 rounded-md bg-warning/10 px-2 py-0.5">
-                    <View class="h-1.5 w-1.5 rounded-full bg-warning" />
-                    <Text class="text-xs font-medium text-warning">
-                      {pendingGates().length} 待确认
-                    </Text>
-                  </View>
-                </If>
-
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  iconOnly
-                  icon="search"
-                  accessibilityLabel="命令面板"
-                  tooltip="命令面板 (⌘K)"
-                  class="text-muted-foreground"
-                  onPress={() => commandPaletteOpen.set(true)}
-                />
-
-                <Button
-                  variant={rightPaneOpen() ? "secondary" : "ghost"}
-                  size="xs"
-                  icon="layout-dashboard"
-                  class={rightPaneOpen() ? "text-foreground" : "text-muted-foreground"}
-                  tooltip="切换检查器 (⌘I)"
-                  onPress={() => {
-                    const next = !rightPaneOpen();
-                    rightPaneOpen.set(next);
-                    if (next) {
-                      const tid = selectedTaskId();
-                      if (tid) void loadTaskDetails(tid);
-                    }
-                  }}
-                >
-                  {hasInspectorUpdates()
-                    ? `检查器 (${artifacts().length + changedFileCount()})`
-                    : "检查器"}
-                </Button>
-
-                <DropdownMenu
-                  placement="bottom"
-                  align="end"
-                  size="sm"
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      iconOnly
-                      icon="ellipsis"
-                      accessibilityLabel="更多操作"
-                    />
-                  }
-                >
-                  <DropdownMenuItem onSelect={() => showThoughts.set(!showThoughts())}>
-                    {showThoughts() ? "隐藏思考过程" : "显示思考过程"}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      const tid = selectedTaskId();
-                      if (tid) void loadTaskDetails(tid);
-                    }}
-                  >
-                    刷新工件与代码 Diff
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => openActiveProjectInIde()}>
-                    在 IDE 中打开仓库
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => void pickAndAddProject()}>
-                    添加代码仓库…
-                  </DropdownMenuItem>
-                  <If when={Boolean(selectedTaskId())}>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        const tid = selectedTaskId();
-                        if (tid) void removeTask(tid);
-                      }}
-                    >
-                      删除当前任务
-                    </DropdownMenuItem>
-                  </If>
-                </DropdownMenu>
-              </View>
-            </View>
-
-            {/* Body: Draggable Split between Centered Conversation & Right Inspector */}
-            <View class="flex-1 overflow-hidden">
-              <If when={rightPaneOpen()} else={conversationPane()}>
-                <ResizablePanelGroup axis="horizontal">
-                  <ResizablePanel minSize={420}>{conversationPane()}</ResizablePanel>
-                  <ResizablePanel
-                    fixed
-                    preferredSize={inspectorWidth()}
-                    minSize={300}
-                    maxSize={640}
-                    onResize={({ size }) => inspectorWidth.set(size)}
-                  >
-                    {inspectorPane()}
-                  </ResizablePanel>
-                </ResizablePanelGroup>
-              </If>
-            </View>
+          <View class="flex-1 items-center justify-center gap-3">
+            <Spinner size="sm" />
+            <Text class="text-sm text-muted-foreground">{coreBootNote()}</Text>
           </View>
         }
       >
-        <WelcomeSetup />
+        <If when={rightPaneOpen() && narrow()} else={conversationPane()}>
+          {sideContent()}
+        </If>
+      </If>
+    </Pane>
+  );
+
+  const split = computed(() => !!activeProject() && rightPaneOpen() && !narrow());
+  return (
+    <View
+      class="flex-1"
+      onLayout={({ bounds }) => width.set(bounds.size.width)}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") rightPaneOpen.set(false);
+      }}
+    >
+      <If
+        when={split() && rightTab() !== "members"}
+        else={
+          <View class="flex-1 flex-row gap-2">
+            {mainPane()}
+            <If when={split()}>
+              <View class="w-[282px]">
+                <Pane secondary>{sideContent()}</Pane>
+              </View>
+            </If>
+          </View>
+        }
+      >
+        {/* The 1pt drag handle sits between 4pt and 3pt of padding. */}
+        <ResizablePanelGroup axis="horizontal" handleAccessibilityLabel="调整审阅宽度">
+          <ResizablePanel minSize={454}>
+            <View class="flex-1 pr-1">{mainPane()}</View>
+          </ResizablePanel>
+          <ResizablePanel
+            fixed
+            preferredSize={reviewWidth()}
+            minSize={363}
+            maxSize={Math.min(720, width() - 454)}
+            onResize={({ size }) => reviewWidth.set(size)}
+          >
+            <View class="flex-1 pl-[3px]">
+              <Pane secondary>{sideContent()}</Pane>
+            </View>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </If>
     </View>
   );

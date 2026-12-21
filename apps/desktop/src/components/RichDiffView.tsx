@@ -44,7 +44,11 @@ function parseUnifiedDiff(raw: string): DiffFileSection[] {
       }
       continue;
     }
-    if (line.startsWith("index ") || line.startsWith("new file") || line.startsWith("deleted file")) {
+    if (
+      line.startsWith("index ") ||
+      line.startsWith("new file") ||
+      line.startsWith("deleted file")
+    ) {
       continue;
     }
     if (line.startsWith("@@")) {
@@ -109,7 +113,7 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
       when={sections().length > 0}
       else={
         <Text class="text-xs leading-relaxed text-muted-foreground">
-          {props.emptyText ?? "工作区干净，暂无未提交改动。"}
+          {props.emptyText ?? "无未提交改动"}
         </Text>
       }
     >
@@ -118,10 +122,10 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
           {(sec) => {
             const isCollapsed = () => Boolean(collapsedMap()[sec().path]);
             return (
-              <View class="overflow-hidden rounded-xl border border-border bg-card">
+              <View class="overflow-hidden rounded-lg border border-border bg-card shadow-xs">
                 {/* Collapsible File Header */}
                 <View
-                  class="flex-row items-center justify-between gap-2 bg-surface/70 px-3 py-2 hover:bg-surface"
+                  class="flex-row items-center justify-between gap-2 px-3 py-2 hover:bg-accent"
                   onPress={() => toggleFile(sec().path)}
                 >
                   <View class="flex-1 flex-row items-center gap-1.5 overflow-hidden">
@@ -136,12 +140,12 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
                   </View>
                   <View class="shrink-0 flex-row items-center gap-1.5">
                     <If when={sec().additions > 0}>
-                      <Text class="font-mono text-xs font-medium text-success">
+                      <Text class="font-mono text-xs font-medium text-success-foreground">
                         +{sec().additions}
                       </Text>
                     </If>
                     <If when={sec().deletions > 0}>
-                      <Text class="font-mono text-xs font-medium text-destructive">
+                      <Text class="font-mono text-xs font-medium text-destructive-foreground">
                         -{sec().deletions}
                       </Text>
                     </If>
@@ -149,7 +153,7 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
                 </View>
 
                 <If when={!isCollapsed()}>
-                  <View class="border-t border-border/70 py-1">
+                  <View class="border-t border-border py-1">
                     <Each of={sec().lines} key="index">
                       {(line) => {
                         const l = () => line();
@@ -160,9 +164,9 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
                           return "";
                         };
                         const textTone = () => {
-                          if (l().kind === "add") return "text-success";
-                          if (l().kind === "del") return "text-destructive";
-                          if (l().kind === "hunk") return "text-info";
+                          if (l().kind === "add") return "text-success-foreground";
+                          if (l().kind === "del") return "text-destructive-foreground";
+                          if (l().kind === "hunk") return "text-info-foreground";
                           return "text-foreground/90";
                         };
                         const prefix = () =>
@@ -170,7 +174,7 @@ export function RichDiffView(props: { diff: string; emptyText?: string }) {
                         return (
                           <View class={`flex-row items-start gap-2 px-2 py-0.5 ${rowBg()}`}>
                             <If when={l().kind !== "hunk"}>
-                              <Text class="w-7 shrink-0 text-right font-mono text-xs text-muted-foreground/55">
+                              <Text class="w-7 shrink-0 text-right font-mono text-xs text-muted-foreground">
                                 {l().newLine || l().oldLine}
                               </Text>
                             </If>

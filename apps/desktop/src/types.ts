@@ -2,21 +2,10 @@ export type RuntimeKind = "agy" | "codex" | "api-provider";
 export type AccessLevel = "read-only" | "workspace" | "full";
 export type TaskStatus = "active" | "waiting_human" | "completed" | "archived";
 export type WorkerStatus =
-  | "starting"
-  | "idle"
-  | "running"
-  | "waiting_approval"
-  | "completed"
-  | "failed"
-  | "closed";
+  "starting" | "idle" | "running" | "waiting_approval" | "completed" | "failed" | "closed";
 export type GateKind = "human_review" | "permission_approval";
-export type GateStatus = "pending" | "approved" | "rejected" | "cancelled";
-export type ProviderKind =
-  | "open-ai"
-  | "gemini"
-  | "anthropic"
-  | "deep-seek"
-  | "open-ai-compatible";
+export type GateStatus = "pending" | "revision_requested" | "approved" | "rejected" | "cancelled";
+export type ProviderKind = "open-ai" | "gemini" | "anthropic" | "deep-seek" | "open-ai-compatible";
 export type UsageRange = "today" | "days7" | "days30";
 
 export interface AgentProfile {
@@ -166,6 +155,10 @@ export interface HumanGate {
   title: string;
   summary: string;
   artifact_refs: string[];
+  metadata?: {
+    artifact_versions?: Record<string, number>;
+    options?: Array<{ kind?: string; optionId?: string; name?: string }>;
+  };
   options: string[];
   status: GateStatus;
   decision_option?: string | null;
@@ -302,6 +295,7 @@ export interface ModelOption {
 }
 
 export interface StreamEntry {
+  workerId?: string;
   id: string;
   seq?: number;
   role: string;
@@ -310,4 +304,58 @@ export interface StreamEntry {
   isTool: boolean;
   isError?: boolean;
   toolDetail?: string | null;
+}
+
+export interface Space {
+  id: string;
+  name: string;
+}
+export interface SpaceProject extends Project {
+  chat_id: string;
+  members: string[];
+  managed: boolean;
+  overview: boolean;
+}
+export interface ChatModel {
+  model: string;
+  runtime: RuntimeKind;
+  effort: string | null;
+  provider_id: string | null;
+  service_tier: string | null;
+}
+export interface ChatRole {
+  id: string;
+  name: string;
+  prompt: string;
+  lead: boolean;
+  model: ChatModel | null;
+  revision: number;
+}
+export interface RelayProgress {
+  names: string[];
+  index: number;
+  worker_id: string | null;
+}
+export interface RelayFailure {
+  message: string;
+  text: string;
+  remaining: string[];
+  skill: string | null;
+  access: AccessLevel;
+}
+export interface SpaceSnapshot {
+  failures: Record<string, RelayFailure>;
+  projects: SpaceProject[];
+  roles: ChatRole[];
+  tasks: Task[];
+  activity: Record<string, WorkerStatus>;
+  relays: Record<string, RelayProgress>;
+}
+export interface GroupMessage {
+  text: string;
+  recipients: { id: string; revision: number; model: ChatModel; endpoint: string | null }[];
+  access: AccessLevel;
+  skill: string | null;
+  share_confirmed: boolean;
+  handoff: boolean;
 }

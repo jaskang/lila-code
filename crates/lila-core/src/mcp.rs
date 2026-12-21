@@ -227,6 +227,24 @@ async fn execute_tool_inner(service: &Arc<CoreService>, req: McpToolCallRequest)
     let task_id = req.task_id;
     let caller_id = req.caller_worker_id;
     let args = req.arguments;
+    if let Some(id) = &caller_id {
+        let caller = service
+            .store
+            .get_worker(id)?
+            .ok_or_else(|| anyhow!("unknown caller"))?;
+        if caller.task_id != task_id {
+            anyhow::bail!("caller belongs to another task")
+        }
+        if caller.profile_id.starts_with("chat:")
+            && !service.delegation_allowed(&task_id)
+            && matches!(
+                req.name.as_str(),
+                "lila_parallel_agents" | "lila_invoke_agent"
+            )
+        {
+            anyhow::bail!("请让用户直接 @ 成员或选择协作技能")
+        }
+    }
 
     match req.name.as_str() {
         "lila_list_profiles" => {
@@ -509,6 +527,7 @@ async fn execute_tool_inner(service: &Arc<CoreService>, req: McpToolCallRequest)
             Ok(json!({
                 "gate_id": resolved.id,
                 "status": resolved.status,
+                "artifact_versions": resolved.metadata["artifact_versions"],
                 "decision_option": resolved.decision_option,
                 "decision_comment": resolved.decision_comment,
             }))
@@ -648,22 +667,56 @@ async fn run_delegated_agent(
         .and_then(|s| s.strip_prefix("resume:"))
         .is_some();
     let keep_alive = args.keep_alive.unwrap_or(is_resume);
+    let access_level = if let Some(caller) = caller_worker_id {
+        let parent = service
+            .store
+            .get_worker(caller)?
+            .ok_or_else(|| anyhow!("unknown caller"))?;
+        let requested = args
+            .access_level
+            .ok_or_else(|| anyhow!("请明确指定子会话权限"))?;
+        let profile = match args.profile.as_deref() {
+            Some(id) => service.get_profile(id).await,
+            None => None,
+        };
+        if args.runtime == Some(lila_protocol::RuntimeKind::ApiProvider)
+            || profile.is_some_and(|p| p.runtime == lila_protocol::RuntimeKind::ApiProvider)
+        {
+            anyhow::bail!("请在对话中直接 @ API 角色并确认共享范围")
+        }
+        Some(match (parent.access_level, requested) {
+            (AccessLevel::ReadOnly, _) | (_, AccessLevel::ReadOnly) => AccessLevel::ReadOnly,
+            (AccessLevel::Workspace, _) => AccessLevel::Workspace,
+            (_, level) => level,
+        })
+    } else {
+        args.access_level
+    };
 
     let worker_id = if let Some(resume_wid) = args
         .session_mode
         .as_deref()
         .and_then(|s| s.strip_prefix("resume:"))
     {
+        let existing = service
+            .store
+            .get_worker(resume_wid)?
+            .ok_or_else(|| anyhow!("cannot resume unknown worker: {resume_wid}"))?;
+        if existing.task_id != task_id
+            || existing.profile_id.starts_with("chat:")
+            || (caller_worker_id.is_some()
+                && (existing.runtime == lila_protocol::RuntimeKind::ApiProvider
+                    || existing.parent_worker_id.as_deref() != caller_worker_id
+                    || Some(existing.access_level) != access_level))
+        {
+            anyhow::bail!("只能恢复本话题中同一权限的协作会话")
+        }
         if service.is_worker_active(resume_wid).await {
             service
                 .send_worker_prompt(resume_wid, &handoff_prompt, false)
                 .await?;
             resume_wid.to_string()
         } else {
-            let existing = service
-                .store
-                .get_worker(resume_wid)?
-                .ok_or_else(|| anyhow!("cannot resume unknown worker: {resume_wid}"))?;
             let spawned = service
                 .spawn_worker(
                     task_id,
@@ -677,7 +730,7 @@ async fn run_delegated_agent(
                         mode: None,
                         title: args.title.clone(),
                         parent_worker_id: caller_worker_id.map(ToString::to_string),
-                        access_level: args.access_level,
+                        access_level,
                         resume_native_session_id: existing.native_session_id,
                         initial_prompt: Some(handoff_prompt),
                     },
@@ -699,7 +752,7 @@ async fn run_delegated_agent(
                     mode: None,
                     title: args.title.clone(),
                     parent_worker_id: caller_worker_id.map(ToString::to_string),
-                    access_level: args.access_level,
+                    access_level,
                     resume_native_session_id: None,
                     initial_prompt: Some(handoff_prompt),
                 },

@@ -29,7 +29,7 @@ export function UsageAndQuotaPanel() {
       {/* Live Quotas — Flat Side-by-Side Hairline Container */}
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">订阅额度周期</Text>
+          <Text class="text-xs font-medium text-muted-foreground">订阅额度</Text>
           <Button
             variant="ghost"
             size="xs"
@@ -41,20 +41,17 @@ export function UsageAndQuotaPanel() {
           </Button>
         </View>
 
-        <View class="flex-row rounded-lg border border-border">
+        <View class="flex-row rounded-lg border border-border bg-card shadow-xs">
           {/* Antigravity */}
           <View class="flex-1 gap-3 p-4">
             <View class="flex-row items-center justify-between">
               <Text class="text-sm font-medium text-foreground">Antigravity</Text>
-              <If when={!quota()?.agy.available}>
-                <Text class="text-xs text-muted-foreground">未就绪</Text>
-              </If>
             </View>
             <If
               when={Boolean(quota()?.agy.available)}
               else={
                 <Text class="text-xs text-muted-foreground">
-                  {quota()?.agy.error ?? "正在读取…"}
+                  {quota()?.agy.error ?? (quotaLoading() ? "正在读取…" : "暂无额度数据")}
                 </Text>
               }
             >
@@ -79,15 +76,13 @@ export function UsageAndQuotaPanel() {
           <View class="flex-1 gap-3 p-4">
             <View class="flex-row items-center justify-between">
               <Text class="text-sm font-medium text-foreground">Codex</Text>
-              <Text class="text-xs text-muted-foreground">
-                {quota()?.codex.plan_label ?? (quota()?.codex.available ? "" : "未就绪")}
-              </Text>
+              <Text class="text-xs text-muted-foreground">{quota()?.codex.plan_label ?? ""}</Text>
             </View>
             <If
               when={Boolean(quota()?.codex.available)}
               else={
                 <Text class="text-xs text-muted-foreground">
-                  {quota()?.codex.error ?? "正在读取…"}
+                  {quota()?.codex.error ?? (quotaLoading() ? "正在读取…" : "暂无额度数据")}
                 </Text>
               }
             >
@@ -110,7 +105,7 @@ export function UsageAndQuotaPanel() {
       {/* Local Usage Analytics — Single Unified 4-Column Metric Strip */}
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">本地消耗统计</Text>
+          <Text class="text-xs font-medium text-muted-foreground">本地用量</Text>
           <View class="flex-row items-center gap-0.5">
             {(
               [
@@ -122,9 +117,7 @@ export function UsageAndQuotaPanel() {
               <Button
                 variant={usageRange() === r ? "secondary" : "ghost"}
                 size="xs"
-                class={
-                  usageRange() === r ? "font-medium text-foreground" : "text-muted-foreground"
-                }
+                class={usageRange() === r ? "font-medium text-foreground" : "text-muted-foreground"}
                 onPress={() => void refreshUsage(r)}
               >
                 {label}
@@ -133,7 +126,7 @@ export function UsageAndQuotaPanel() {
           </View>
         </View>
 
-        <View class="flex-row rounded-lg border border-border">
+        <View class="flex-row rounded-lg border border-border bg-card shadow-xs">
           <View class="flex-1 gap-1 px-4 py-3.5">
             <Text class="text-xs text-muted-foreground">轮次</Text>
             <Text class="text-lg font-semibold text-foreground">
@@ -163,19 +156,16 @@ export function UsageAndQuotaPanel() {
           </View>
         </View>
 
-        <View class="rounded-lg border border-border">
+        <View class="rounded-lg border border-border bg-card shadow-xs">
           <If
             when={(usageSummary()?.by_model.length ?? 0) > 0}
             else={
               <View class="px-4 py-6">
-                <Text class="text-xs text-muted-foreground">选定范围内暂无调用记录。</Text>
+                <Text class="text-xs text-muted-foreground">暂无调用记录</Text>
               </View>
             }
           >
-            <Each
-              of={usageSummary()?.by_model ?? []}
-              key={(m) => `${m.source_label}:${m.model}`}
-            >
+            <Each of={usageSummary()?.by_model ?? []} key={(m) => `${m.source_label}:${m.model}`}>
               {(row, idx) => (
                 <View>
                   <If when={idx() > 0}>

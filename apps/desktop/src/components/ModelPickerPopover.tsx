@@ -12,17 +12,7 @@ import {
   setFastMode,
   setReasoningEffort,
 } from "../store";
-import type { ModelFamily, RuntimeKind } from "../types";
-
-function familySubtitle(fam: ModelFamily): string {
-  if (fam.description && fam.description.trim().length > 0) {
-    return fam.description.trim();
-  }
-  if (fam.efforts.length > 1) {
-    return fam.efforts.map((e) => formatEffortBadge(e)).join(" · ");
-  }
-  return fam.runtime === "api-provider" ? "自定义 API 模型" : "默认标准模式";
-}
+import type { RuntimeKind } from "../types";
 
 export function ModelPickerPopover() {
   const open = signal(false);
@@ -92,31 +82,31 @@ export function ModelPickerPopover() {
         <View
           role="button"
           accessibilityLabel="选择模型与推理强度"
-          class="flex-row items-center gap-1.5 rounded-lg border border-border/70 bg-surface/70 px-2.5 py-1 hover:bg-surface"
+          class="flex-row items-center gap-1.5 rounded-lg border border-input bg-button-outline px-2.5 py-1 shadow-xs hover:bg-button-outline-hover"
         >
           <Text class="max-w-[164px] truncate text-xs font-medium text-foreground">
             {selectedModelFamily()?.displayName ?? "选择模型"}
           </Text>
           <If when={Boolean(effectiveEffort())}>
-            <Text class="text-xs text-muted-foreground/45">·</Text>
+            <Text class="text-xs text-muted-foreground">·</Text>
             <Text class="text-xs font-medium text-muted-foreground">
               {formatEffortBadge(effectiveEffort() ?? "")}
             </Text>
           </If>
           <If when={effectiveFastMode()}>
-            <View class="rounded bg-primary/15 px-1.5 py-0.5">
-              <Text class="text-[10px] font-semibold text-primary">Fast</Text>
+            <View class="rounded-sm bg-secondary px-1.5 py-0.5">
+              <Text class="text-xs font-semibold text-primary">Fast</Text>
             </View>
           </If>
-          <Icon name="chevron-down" size="xs" class="text-muted-foreground/70" />
+          <Icon name="chevron-down" size="xs" class="text-muted-foreground" />
         </View>
       }
     >
       <View class="w-[348px]">
         {/* Top Segmented Runtime Switcher */}
         <If when={availableTabs().length > 1}>
-          <View class="border-b border-border/60 px-3 pb-2.5 pt-3">
-            <View class="flex-row items-center gap-1 rounded-lg bg-surface p-0.5">
+          <View class="border-b border-border px-3 pb-2.5 pt-3">
+            <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
               <Each of={availableTabs()} key={(t) => t.id}>
                 {(tab) => {
                   const isActive = () => resolvedTab() === tab().id;
@@ -124,17 +114,13 @@ export function ModelPickerPopover() {
                     <View
                       role="tab"
                       class={`flex-1 items-center justify-center rounded-md px-2.5 py-1 ${
-                        isActive()
-                          ? "border border-border/60 bg-card"
-                          : "hover:bg-card/50"
+                        isActive() ? "border border-border bg-card" : "hover:bg-card/50"
                       }`}
                       onPress={() => activeTab.set(tab().id)}
                     >
                       <Text
                         class={`text-xs ${
-                          isActive()
-                            ? "font-medium text-foreground"
-                            : "text-muted-foreground"
+                          isActive() ? "font-medium text-foreground" : "text-muted-foreground"
                         }`}
                       >
                         {tab().label}
@@ -152,9 +138,7 @@ export function ModelPickerPopover() {
           when={modelFamilies().length > 0}
           else={
             <View class="items-center justify-center px-4 py-8">
-              <Text class="text-xs text-muted-foreground">
-                暂无可用模型，请先登录 agy / codex 或配置 API 服务商
-              </Text>
+              <Text class="text-xs text-muted-foreground">暂无可用模型</Text>
             </View>
           }
         >
@@ -167,7 +151,7 @@ export function ModelPickerPopover() {
                     <View
                       role="option"
                       class={`flex-row items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 ${
-                        isSelected() ? "bg-primary/10" : "hover:bg-surface"
+                        isSelected() ? "bg-secondary" : "hover:bg-accent"
                       }`}
                       onPress={() => selectModelByKey(fam().key)}
                     >
@@ -182,17 +166,7 @@ export function ModelPickerPopover() {
                           >
                             {fam().displayName}
                           </Text>
-                          <If when={fam().supportsFast}>
-                            <View class="rounded bg-surface px-1.5 py-0.5">
-                              <Text class="text-[10px] font-medium text-muted-foreground/80">
-                                Fast
-                              </Text>
-                            </View>
-                          </If>
                         </View>
-                        <Text class="truncate text-[11px] text-muted-foreground/75">
-                          {familySubtitle(fam())}
-                        </Text>
                       </View>
                       <If when={isSelected()}>
                         <Icon name="check" size="xs" class="shrink-0 text-primary" />
@@ -207,13 +181,13 @@ export function ModelPickerPopover() {
 
         {/* Pinned Control Deck: Reasoning Effort Slider + GPT Fast Switch */}
         <If when={hasControlDeck()}>
-          <View class="gap-3.5 border-t border-border/70 bg-surface/40 px-3.5 pb-3.5 pt-3">
+          <View class="gap-3.5 border-t border-border bg-muted px-3.5 pb-3.5 pt-3">
             <If when={hasEffortSlider()}>
               <View class="gap-2">
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-xs font-medium text-foreground">推理强度</Text>
-                  <View class="rounded-md bg-primary/10 px-2 py-0.5">
-                    <Text class="text-[11px] font-medium text-primary">
+                  <View class="rounded-md bg-secondary px-2 py-0.5">
+                    <Text class="text-xs font-medium text-primary">
                       {formatEffortDescription(effectiveEffort() ?? "")}
                     </Text>
                   </View>
@@ -223,10 +197,7 @@ export function ModelPickerPopover() {
                     min={0}
                     max={Math.max(1, currentEfforts().length - 1)}
                     step={1}
-                    value={Math.min(
-                      currentEffortIndex(),
-                      Math.max(1, currentEfforts().length - 1),
-                    )}
+                    value={Math.min(currentEffortIndex(), Math.max(1, currentEfforts().length - 1))}
                     marks={effortMarks()}
                     trackClass="h-1.5"
                     rangeClass="bg-primary"
@@ -250,17 +221,7 @@ export function ModelPickerPopover() {
 
             <If when={hasFastToggle()}>
               <View class="flex-row items-center justify-between gap-3">
-                <View class="flex-1 gap-0.5">
-                  <View class="flex-row items-center gap-1.5">
-                    <Text class="text-xs font-medium text-foreground">Fast 模式</Text>
-                    <View class="rounded bg-primary/12 px-1.5 py-0.5">
-                      <Text class="font-mono text-[10px] font-semibold text-primary">2x</Text>
-                    </View>
-                  </View>
-                  <Text class="text-[11px] text-muted-foreground/80">
-                    优先加速通道，响应提速约 2 倍
-                  </Text>
-                </View>
+                <Text class="text-xs font-medium text-foreground">Fast 模式</Text>
                 <Switch
                   size="sm"
                   checked={effectiveFastMode()}

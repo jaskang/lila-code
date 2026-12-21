@@ -40,23 +40,13 @@ export function SkillsAndMcpPanel() {
     <View class="gap-8">
       {/* Skills List — Preview, Clone to Customize in IDE, or 1-Click Attach */}
       <View class="gap-2.5">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">
-            可用编排技能（{skills().length}）
-          </Text>
-          <Text class="text-xs text-muted-foreground/75">
-            支持预览原文、复制到全局/仓库自定义或一键挂载
-          </Text>
-        </View>
-
-        <View class="rounded-lg border border-border">
+        <Text class="text-xs font-medium text-muted-foreground">技能</Text>
+        <View class="rounded-lg border border-border bg-card shadow-xs">
           <If
             when={skills().length > 0}
             else={
               <View class="px-4 py-6">
-                <Text class="text-xs text-muted-foreground">
-                  未发现可用技能。可在仓库 `.agents/skills/` 或 `~/.agents/skills/` 下添加 `SKILL.md`。
-                </Text>
+                <Text class="text-xs text-muted-foreground">暂无技能</Text>
               </View>
             }
           >
@@ -72,7 +62,7 @@ export function SkillsAndMcpPanel() {
                         <Text class="font-mono text-xs font-medium text-foreground">
                           /{sk().name}
                         </Text>
-                        <Text class="rounded bg-surface px-1.5 py-0.5 text-xs text-muted-foreground">
+                        <Text class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                           {sk().scope === "repository"
                             ? "仓库"
                             : sk().scope === "user_global"
@@ -99,20 +89,14 @@ export function SkillsAndMcpPanel() {
                         align="end"
                         size="sm"
                         trigger={
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            class="text-muted-foreground"
-                          >
+                          <Button variant="ghost" size="xs" class="text-muted-foreground">
                             自定义
                           </Button>
                         }
                       >
                         <If when={sk().scope !== "built_in"}>
-                          <DropdownMenuItem
-                            onSelect={() => openProjectPathInIde(sk().path)}
-                          >
-                            在 IDE 中直接编辑
+                          <DropdownMenuItem onSelect={() => openProjectPathInIde(sk().path)}>
+                            在 IDE 中编辑
                           </DropdownMenuItem>
                         </If>
                         <DropdownMenuItem
@@ -151,7 +135,7 @@ export function SkillsAndMcpPanel() {
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between">
           <Text class="text-xs font-medium text-muted-foreground">
-            Lila MCP 工具总线（{mcpTools().length}）
+            MCP 工具（{mcpTools().length}）
           </Text>
           <Button
             variant="ghost"
@@ -159,12 +143,12 @@ export function SkillsAndMcpPanel() {
             class="text-muted-foreground"
             onPress={() => showMcpList.set(!showMcpList())}
           >
-            {showMcpList() ? "收起" : "查看工具列表"}
+            {showMcpList() ? "收起" : "展开"}
           </Button>
         </View>
 
         <If when={showMcpList()}>
-          <View class="rounded-lg border border-border">
+          <View class="rounded-lg border border-border bg-card shadow-xs">
             <Each of={mcpTools()} key={(t) => t.name}>
               {(tool, idx) => (
                 <View>
@@ -172,9 +156,7 @@ export function SkillsAndMcpPanel() {
                     <Separator />
                   </If>
                   <View class="gap-0.5 px-4 py-2.5">
-                    <Text class="font-mono text-xs font-medium text-foreground">
-                      {tool().name}
-                    </Text>
+                    <Text class="font-mono text-xs font-medium text-foreground">{tool().name}</Text>
                     <Text class="text-xs leading-relaxed text-muted-foreground">
                       {tool().description}
                     </Text>
@@ -225,7 +207,7 @@ export function SkillsAndMcpPanel() {
                 }
               }}
             >
-              挂载并使用
+              使用
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -25,6 +25,8 @@ pub struct ReconcileReport {
     pub restored_tasks: usize,
 }
 
+mod spaces;
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -258,6 +260,7 @@ impl Store {
             "#,
         )?;
 
+        spaces::migrate(&conn)?;
         // Remove legacy auto-seeded built-in role presets (sort_order < 100) while preserving
         // any user-created custom profiles (sort_order >= 100).
         conn.execute(
@@ -275,29 +278,9 @@ impl Store {
         root_path: String,
         default_lead_profile: String,
     ) -> Result<Project> {
-        let now = Utc::now();
-        let project = Project {
-            id: Uuid::new_v4().to_string(),
-            name,
-            root_path,
-            default_lead_profile,
-            created_at: now,
-            updated_at: now,
-        };
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO projects (id, name, root_path, default_lead_profile, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                project.id,
-                project.name,
-                project.root_path,
-                project.default_lead_profile,
-                project.created_at.to_rfc3339(),
-                project.updated_at.to_rfc3339(),
-            ],
-        )?;
-        Ok(project)
+        Ok(self
+            .insert_project("work", name, root_path, default_lead_profile, false, false)?
+            .project)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
@@ -428,7 +411,11 @@ impl Store {
             let conn = self.lock_conn()?;
             let affected = conn.execute(
                 "UPDATE tasks SET whiteboard_json = ?1, updated_at = ?2 WHERE id = ?3",
-                params![serde_json::to_string(&whiteboard)?, now.to_rfc3339(), task_id],
+                params![
+                    serde_json::to_string(&whiteboard)?,
+                    now.to_rfc3339(),
+                    task_id
+                ],
             )?;
             if affected == 0 {
                 bail!("task not found: {task_id}");
@@ -452,8 +439,14 @@ impl Store {
     }
 
     pub fn delete_project(&self, project_id: &str) -> Result<()> {
-        let conn = self.lock_conn()?;
-        let affected = conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM event_log WHERE task_id IN (SELECT id FROM tasks WHERE project_id=?1)",
+            [project_id],
+        )?;
+        let affected = tx.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
+        tx.commit()?;
         if affected == 0 {
             bail!("project not found: {project_id}");
         }
@@ -620,6 +613,18 @@ impl Store {
         author: String,
         change_summary: Option<String>,
     ) -> Result<(ArtifactSummary, ArtifactVersion)> {
+        self.write_artifact_from(task_id, name, content, author, change_summary, None)
+    }
+
+    pub(crate) fn write_artifact_from(
+        &self,
+        task_id: &str,
+        name: &str,
+        content: String,
+        author: String,
+        change_summary: Option<String>,
+        base: Option<i64>,
+    ) -> Result<(ArtifactSummary, ArtifactVersion)> {
         let clean_name = validate_artifact_name(name)?;
         let now = Utc::now();
         let conn = self.lock_conn()?;
@@ -634,6 +639,9 @@ impl Store {
                 )
                 .optional()?;
 
+            if base.is_some_and(|expected| existing.as_ref().map(|(_, v)| *v) != Some(expected)) {
+                bail!("文档已更新，请复制草稿后打开最新版再合并")
+            }
             let (artifact_id, next_version) = match existing {
                 Some((id, current_ver)) => {
                     let next = current_ver + 1;
@@ -989,7 +997,9 @@ impl Store {
                 ],
             )?;
             if affected == 0 {
-                bail!("gate {gate_id} already resolved or version conflict (expected v{expected_version})");
+                bail!(
+                    "gate {gate_id} already resolved or version conflict (expected v{expected_version})"
+                );
             }
         }
         self.get_gate(gate_id)?
@@ -1081,6 +1091,9 @@ impl Store {
 
         for ev in rows {
             match ev.payload {
+                CoreEvent::WorkerTurnCompleted { worker_id, .. } => {
+                    last_idx_by_worker.remove(&worker_id);
+                }
                 CoreEvent::WorkerMessageDelta {
                     worker_id,
                     role,
@@ -1092,6 +1105,9 @@ impl Store {
                         if wf != worker_id {
                             continue;
                         }
+                    }
+                    if role == "user" {
+                        last_idx_by_worker.clear();
                     }
                     let can_append = last_idx_by_worker
                         .get(&worker_id)
@@ -1681,11 +1697,8 @@ mod tests {
     #[test]
     fn artifact_versioning_and_diff_work() -> Result<()> {
         let store = Store::open_in_memory()?;
-        let proj = store.create_project(
-            "demo".into(),
-            "/tmp/demo".into(),
-            "neon-architect".into(),
-        )?;
+        let proj =
+            store.create_project("demo".into(), "/tmp/demo".into(), "neon-architect".into())?;
         let task = store.create_task(
             proj.id,
             "Build auth".into(),

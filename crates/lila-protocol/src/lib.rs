@@ -7,3 +7,6 @@ pub use api::*;
 pub use domain::*;
 pub use events::*;
 pub use quota::*;
+
+pub mod chat;
+pub use chat::*;

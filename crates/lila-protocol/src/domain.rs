@@ -260,6 +260,7 @@ pub enum GateKind {
 pub enum GateStatus {
     Pending,
     Approved,
+    RevisionRequested,
     Rejected,
     Cancelled,
 }

@@ -15,6 +15,14 @@ pub struct EventEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreEvent {
+    SpaceChanged {
+        space_id: Option<String>,
+    },
+    RelayChanged {
+        task_id: String,
+        progress: Option<crate::RelayProgress>,
+        error: Option<String>,
+    },
     TaskCreated {
         task_id: String,
         project_id: String,

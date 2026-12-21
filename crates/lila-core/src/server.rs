@@ -31,6 +31,16 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
     let state = AppState { service };
 
     let authed_v1 = Router::new()
+        .route("/spaces", get(spaces).post(create_space))
+        .route("/spaces/{sid}/search", get(search_public))
+        .route("/spaces/{sid}", get(space_snapshot))
+        .route("/spaces/{sid}/projects", post(add_space_project))
+        .route("/spaces/{sid}/roles", post(save_role))
+        .route("/spaces/{sid}/roles/{rid}", delete(delete_role))
+        .route(
+            "/projects/{pid}/members/{rid}",
+            put(join_project).delete(leave_project),
+        )
         .route("/profiles", get(list_profiles).post(upsert_profile))
         .route("/profiles/{profile_id}", delete(delete_profile))
         .route("/providers", get(list_providers).post(create_provider))
@@ -55,6 +65,10 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
         .route(
             "/tasks/{task_id}",
             get(get_task).patch(update_task).delete(delete_task),
+        )
+        .route(
+            "/tasks/{task_id}/chat",
+            post(group_message).delete(stop_chat),
         )
         .route("/tasks/{task_id}/transcript", get(get_task_transcript))
         .route("/tasks/{task_id}/whiteboard", put(update_whiteboard))
@@ -195,6 +209,102 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
+fn chat_result<T: serde::Serialize>(result: anyhow::Result<T>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpaceSearch {
+    q: String,
+}
+
+async fn search_public(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<SpaceSearch>,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || s.service.search_public(&id, &query.q)).await;
+    chat_result(result.map_err(anyhow::Error::from).and_then(|r| r))
+}
+
+async fn group_message(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<lila_protocol::GroupMessage>,
+) -> Response {
+    chat_result(s.service.group_message(&id, req).await)
+}
+async fn stop_chat(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    chat_result(s.service.stop_chat(&id).await)
+}
+async fn spaces(State(s): State<AppState>) -> Response {
+    chat_result(s.service.store.spaces())
+}
+
+#[derive(Deserialize)]
+struct NewSpace {
+    name: String,
+}
+
+async fn create_space(State(s): State<AppState>, Json(req): Json<NewSpace>) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.store.create_space(&req.name)),
+    )
+}
+async fn space_snapshot(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    chat_result(s.service.space_snapshot(&id).await)
+}
+async fn add_space_project(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<lila_protocol::NewProject>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(Some(&id), s.service.add_space_project(&id, req)),
+    )
+}
+async fn save_role(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<lila_protocol::ChatRole>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(Some(&id), s.service.store.save_role(&id, req)),
+    )
+}
+async fn delete_role(
+    State(s): State<AppState>,
+    Path((sid, rid)): Path<(String, String)>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(Some(&sid), s.service.store.delete_role(&sid, &rid)),
+    )
+}
+async fn join_project(
+    State(s): State<AppState>,
+    Path((pid, rid)): Path<(String, String)>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.store.set_member(&pid, &rid, true)),
+    )
+}
+async fn leave_project(
+    State(s): State<AppState>,
+    Path((pid, rid)): Path<(String, String)>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.store.set_member(&pid, &rid, false)),
+    )
+}
 async fn list_profiles(State(state): State<AppState>) -> impl IntoResponse {
     Json(state.service.list_profiles().await)
 }
@@ -387,7 +497,10 @@ async fn delete_project(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> impl IntoResponse {
-    match state.service.delete_project(&project_id).await {
+    match state
+        .service
+        .space_change(None, state.service.delete_project(&project_id).await)
+    {
         Ok(()) => (StatusCode::OK, Json(json!({ "deleted": project_id }))),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
     }
@@ -418,10 +531,7 @@ async fn create_task(
     }
 }
 
-async fn get_task(
-    State(state): State<AppState>,
-    Path(task_id): Path<String>,
-) -> impl IntoResponse {
+async fn get_task(State(state): State<AppState>, Path(task_id): Path<String>) -> impl IntoResponse {
     match state.service.get_task(&task_id) {
         Ok(Some(task)) => (StatusCode::OK, Json(json!(task))),
         Ok(None) => api_err(StatusCode::NOT_FOUND, "task not found"),
@@ -444,7 +554,10 @@ async fn delete_task(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
 ) -> impl IntoResponse {
-    match state.service.delete_task(&task_id).await {
+    match state
+        .service
+        .space_change(None, state.service.delete_task(&task_id).await)
+    {
         Ok(()) => (StatusCode::OK, Json(json!({ "deleted": task_id }))),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
     }
@@ -566,12 +679,18 @@ async fn list_artifacts(
     }
 }
 
+#[derive(Deserialize)]
+struct EditQuery {
+    base: Option<i64>,
+}
+
 async fn write_artifact(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
+    Query(query): Query<EditQuery>,
     Json(req): Json<WriteArtifactRequest>,
 ) -> impl IntoResponse {
-    match state.service.write_artifact(&task_id, req) {
+    match state.service.write_artifact_from(&task_id, req, query.base) {
         Ok((summary, version)) => (
             StatusCode::CREATED,
             Json(json!({ "summary": summary, "version": version })),
@@ -757,8 +876,13 @@ async fn handle_ws(
     let mut last_sent_seq = after_seq;
 
     // 1. Paginated catch-up of all missed persisted events (never truncates at 500)
-    if !replay_persisted_events(&mut sink, &service, &mut last_sent_seq, task_filter.as_deref())
-        .await
+    if !replay_persisted_events(
+        &mut sink,
+        &service,
+        &mut last_sent_seq,
+        task_filter.as_deref(),
+    )
+    .await
     {
         return;
     }

@@ -1,6 +1,11 @@
 import { connect as wsConnect, type WebSocketConnection } from "websocket";
 import type {
   AccessLevel,
+  ChatRole,
+  GroupMessage,
+  Space,
+  SpaceProject,
+  SpaceSnapshot,
   AgentProfile,
   ArtifactDiffResponse,
   ArtifactSummary,
@@ -42,10 +47,7 @@ export function getCoreToken(): string {
   return runtimeAuthToken;
 }
 
-async function req<T>(
-  path: string,
-  init: { method?: string; body?: unknown } = {},
-): Promise<T> {
+async function req<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (runtimeAuthToken) {
     headers.Authorization = `Bearer ${runtimeAuthToken}`;
@@ -75,6 +77,22 @@ async function req<T>(
 }
 
 export const api = {
+  spaces: () => req<Space[]>("/v1/spaces"),
+  createSpace: (name: string) => req<Space>("/v1/spaces", { method: "POST", body: { name } }),
+  search: (id: string, q: string) =>
+    req<Array<[string, string]>>(`/v1/spaces/${id}/search?q=${encodeURIComponent(q)}`),
+  snapshot: (id: string) => req<SpaceSnapshot>(`/v1/spaces/${id}`),
+  addProject: (id: string, name?: string, root_path?: string) =>
+    req<SpaceProject>(`/v1/spaces/${id}/projects`, { method: "POST", body: { name, root_path } }),
+  saveRole: (id: string, body: ChatRole) =>
+    req<ChatRole>(`/v1/spaces/${id}/roles`, { method: "POST", body }),
+  deleteRole: (id: string, role: string) =>
+    req<null>(`/v1/spaces/${id}/roles/${role}`, { method: "DELETE" }),
+  setMember: (pid: string, role: string, add: boolean) =>
+    req<null>(`/v1/projects/${pid}/members/${role}`, { method: add ? "PUT" : "DELETE" }),
+  chat: (id: string, body: GroupMessage) =>
+    req<null>(`/v1/tasks/${id}/chat`, { method: "POST", body }),
+  stopChat: (id: string) => req<null>(`/v1/tasks/${id}/chat`, { method: "DELETE" }),
   health: () => req<{ status: string; version: string; latest_seq: number }>("/health"),
   listProjects: () => req<Project[]>("/v1/projects"),
   createProject: (root_path: string, name?: string) =>
@@ -168,11 +186,21 @@ export const api = {
     }),
 
   listArtifacts: (taskId: string) => req<ArtifactSummary[]>(`/v1/tasks/${taskId}/artifacts`),
-  writeArtifact: (taskId: string, name: string, content: string, author: string, change_summary?: string) =>
-    req<{ summary: ArtifactSummary; version: ArtifactVersion }>(`/v1/tasks/${taskId}/artifacts`, {
-      method: "POST",
-      body: { name, content, author, change_summary: change_summary ?? null },
-    }),
+  writeArtifact: (
+    taskId: string,
+    name: string,
+    content: string,
+    author: string,
+    change_summary?: string,
+    base?: number,
+  ) =>
+    req<{ summary: ArtifactSummary; version: ArtifactVersion }>(
+      `/v1/tasks/${taskId}/artifacts${base ? "?base=" + base : ""}`,
+      {
+        method: "POST",
+        body: { name, content, author, change_summary: change_summary ?? null },
+      },
+    ),
   listArtifactVersions: (taskId: string, name: string) =>
     req<ArtifactVersionSummary[]>(
       `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(name)}/versions`,

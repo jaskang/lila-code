@@ -1,22 +1,27 @@
-import { computed } from "nsh";
+import { settingsPages } from "../settings";
+import { api } from "../api";
+import { computed, linkedSignal, Text } from "nsh";
 import { Command, CommandDialog, type CommandItem } from "nsh-longbridge";
 import {
+  activeProject,
   appMode,
+  spaceId,
   applyThemeChoice,
   attachedSkill,
   availableModels,
   commandPaletteOpen,
-  createNewTask,
-  loadTaskDetails,
+  newTopic,
+  openChat,
+  togglePanel,
+  projects,
   openActiveProjectInIde,
   pickAndAddProject,
   rightPaneOpen,
   rightTab,
   selectedModelFamily,
-  selectedProjectId,
   selectedTaskId,
   selectModelByKey,
-  settingsTab,
+  openSettings,
   showThoughts,
   sidebarOpen,
   skills,
@@ -25,18 +30,36 @@ import {
 } from "../store";
 
 export function CommandPalette() {
+  const hits = linkedSignal<[string, string][]>(() => {
+    spaceId();
+    commandPaletteOpen();
+    return [];
+  });
+  let ticket = 0;
+  function search(value: string) {
+    const request = ++ticket,
+      sid = spaceId(),
+      q = value.trim();
+    hits.set([]);
+    if (!q) return;
+    setTimeout(async () => {
+      if (request !== ticket || !commandPaletteOpen()) return;
+      const data = await api.search(sid, q).catch(() => []);
+      if (request === ticket && sid === spaceId() && commandPaletteOpen()) hits.set(data);
+    }, 220);
+  }
   const items = computed<CommandItem[]>(() => {
     const out: CommandItem[] = [
       {
         id: "action:new-task",
-        label: "新建协作任务",
+        label: activeProject() && !activeProject()?.overview ? "新话题" : "创建无仓库项目",
         keywords: ["new", "task", "create", "新建"],
         group: "快捷操作",
         shortcut: "mod+n",
       },
       {
         id: "action:add-repo",
-        label: "添加本地代码仓库…",
+        label: "打开代码仓库…",
         keywords: ["repo", "project", "folder", "打开仓库"],
         group: "快捷操作",
       },
@@ -48,7 +71,7 @@ export function CommandPalette() {
       },
       {
         id: "action:toggle-inspector",
-        label: rightPaneOpen() ? "收起右侧检查器" : "打开右侧检查器（工件 / Diff / 白板）",
+        label: rightPaneOpen() && rightTab() !== "members" ? "收起审阅" : "打开审阅",
         keywords: ["inspector", "diff", "artifact", "whiteboard"],
         group: "视图",
         shortcut: "mod+i",
@@ -66,25 +89,13 @@ export function CommandPalette() {
         keywords: ["thought", "reasoning", "thinking"],
         group: "视图",
       },
-      {
-        id: "action:settings-models",
-        label: "打开设置 · 模型与本地 Agent",
-        keywords: ["settings", "model", "provider", "agy", "codex"],
+      ...settingsPages.map((page) => ({
+        id: "action:settings-" + page.id,
+        label: page.label,
+        keywords: ["settings", "设置", ...page.keywords],
         group: "设置",
-        shortcut: "mod+,",
-      },
-      {
-        id: "action:settings-usage",
-        label: "打开设置 · 用量与额度",
-        keywords: ["usage", "quota", "token"],
-        group: "设置",
-      },
-      {
-        id: "action:settings-skills",
-        label: "打开设置 · 技能与 MCP",
-        keywords: ["skills", "mcp"],
-        group: "设置",
-      },
+        shortcut: page.id === "models" ? "mod+," : undefined,
+      })),
       {
         id: "theme:system",
         label: "主题：跟随系统",
@@ -109,16 +120,25 @@ export function CommandPalette() {
     ];
 
     // Switch recent tasks
-    for (const t of tasks().slice(0, 12)) {
+    for (const t of tasks().filter((t) => t.status !== "archived")) {
       out.push({
         id: `task:${t.id}`,
         label: t.title,
-        keywords: [t.branch ?? "", "task", "任务"],
-        group: "切换任务",
+        keywords: [
+          projects().find((p) => p.id === t.project_id)?.name ?? "",
+          t.branch ?? "",
+          "task",
+          "任务",
+        ],
+        group: "项目与话题",
         checked: selectedTaskId() === t.id && appMode() === "workspace",
       });
     }
 
+    for (const [id, text] of hits()) {
+      const t = tasks().find((t) => t.id === id);
+      if (t) out.push({ id: "message:" + id, label: t.title + " · " + text, group: "公开消息" });
+    }
     // Switch real discovered local / API model families (zero built-in roles)
     const activeKey = selectedModelFamily()?.key ?? "";
     for (const m of availableModels()) {
@@ -148,47 +168,31 @@ export function CommandPalette() {
   const handleSelect = (id: string) => {
     commandPaletteOpen.set(false);
     if (id === "action:new-task") {
-      void createNewTask("新协作任务");
+      void newTopic();
     } else if (id === "action:add-repo") {
       void pickAndAddProject();
     } else if (id === "action:open-ide") {
       openActiveProjectInIde();
     } else if (id === "action:toggle-inspector") {
-      const next = !rightPaneOpen();
-      rightPaneOpen.set(next);
-      if (next) {
-        rightTab.set("artifacts");
-        const tid = selectedTaskId();
-        if (tid) void loadTaskDetails(tid);
-      }
+      togglePanel();
     } else if (id === "action:toggle-sidebar") {
       sidebarOpen.set(!sidebarOpen());
     } else if (id === "action:toggle-thoughts") {
       showThoughts.set(!showThoughts());
-    } else if (id === "action:settings-models") {
-      settingsTab.set("models");
-      appMode.set("settings");
-    } else if (id === "action:settings-usage") {
-      settingsTab.set("usage");
-      appMode.set("settings");
-    } else if (id === "action:settings-skills") {
-      settingsTab.set("skills");
-      appMode.set("settings");
+    } else if (id.startsWith("action:settings-")) {
+      const page = settingsPages.find((p) => id === "action:settings-" + p.id);
+      if (page) openSettings(page.id);
     } else if (id === "theme:system") {
       applyThemeChoice("system");
     } else if (id === "theme:dark") {
       applyThemeChoice("dark");
     } else if (id === "theme:light") {
       applyThemeChoice("light");
+    } else if (id.startsWith("message:")) {
+      openChat(id.slice(8));
     } else if (id.startsWith("task:")) {
       const tid = id.slice(5);
-      const found = tasks().find((t) => t.id === tid);
-      if (found) {
-        selectedProjectId.set(found.project_id);
-        selectedTaskId.set(found.id);
-        appMode.set("workspace");
-        void loadTaskDetails(found.id);
-      }
+      openChat(tid);
     } else if (id.startsWith("model:")) {
       selectModelByKey(id.slice(6));
       appMode.set("workspace");
@@ -206,8 +210,11 @@ export function CommandPalette() {
     >
       <Command
         items={items()}
-        placeholder="搜索任务、模型、技能或快捷操作…"
-        empty="未找到匹配的命令"
+        itemClass="group rounded-lg focus:bg-selection focus:text-white"
+        shortcutClass="group-focus:text-white"
+        onQueryChange={({ query }) => search(query)}
+        placeholder="搜索或执行命令…"
+        empty={<Text class="text-sm text-muted-foreground">无匹配结果</Text>}
         onSelect={({ id }) => handleSelect(id)}
       />
     </CommandDialog>

@@ -162,6 +162,16 @@ async fn mcp_human_gate_blocks_until_resolved() -> Result<()> {
         })
         .await?;
 
+    // A review resolves the version submitted, even if another edit arrives.
+    service.write_artifact(
+        &task.id,
+        lila_protocol::WriteArtifactRequest {
+            name: "spec.md".into(),
+            content: "Draft".into(),
+            change_summary: None,
+            author: "reviewer".into(),
+        },
+    )?;
     let svc_bg = service.clone();
     let tid_bg = task.id.clone();
     let mcp_call = tokio::spawn(async move {
@@ -211,6 +221,7 @@ async fn mcp_human_gate_blocks_until_resolved() -> Result<()> {
     let tool_resp = tokio::time::timeout(Duration::from_secs(3), mcp_call).await??;
     assert!(!tool_resp.is_error);
     let parsed: Value = serde_json::from_str(&tool_resp.content[0].text)?;
+    assert_eq!(parsed["artifact_versions"]["spec.md"], 1);
     assert_eq!(parsed["status"], "approved");
     assert_eq!(parsed["decision_option"], "Approve & Implement");
     assert_eq!(parsed["decision_comment"], "Looks solid, go ahead");
@@ -252,7 +263,12 @@ async fn mcp_http_endpoints_enforce_bearer_auth_and_cors() -> Result<()> {
         .header("Origin", "https://evil.example.com")
         .send()
         .await?;
-    assert!(foreign_cors.headers().get("access-control-allow-origin").is_none());
+    assert!(
+        foreign_cors
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 
     // Localhost origin is allowed
     let authed = client

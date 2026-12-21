@@ -1,21 +1,14 @@
-import { mount, View } from "nsh";
+import { mount } from "nsh";
 import { Menu, Window } from "nsh/desktop";
-import { Toaster } from "nsh-longbridge";
-import { CommandPalette } from "./src/components/CommandPalette";
-import { SettingsView } from "./src/components/SettingsView";
-import { Sidebar } from "./src/components/Sidebar";
-import { WorkspaceView } from "./src/components/WorkspaceView";
+import { Shell } from "./src/Shell";
 import {
-  appMode,
   bootApp,
   commandPaletteOpen,
-  createNewTask,
-  loadTaskDetails,
+  newTopic,
+  togglePanel,
   openActiveProjectInIde,
   pickAndAddProject,
-  rightPaneOpen,
-  selectedTaskId,
-  settingsTab,
+  openSettings,
   showThoughts,
   sidebarOpen,
 } from "./src/store";
@@ -33,10 +26,7 @@ function installDesktopMenu() {
           {
             label: "设置…",
             shortcut: "mod+,",
-            onSelect: () => {
-              settingsTab.set("models");
-              appMode.set("settings");
-            },
+            onSelect: () => openSettings("models"),
           },
           { type: "separator" },
           { role: "hide" },
@@ -50,9 +40,9 @@ function installDesktopMenu() {
         label: "任务",
         submenu: [
           {
-            label: "新建协作任务",
+            label: "新话题",
             shortcut: "mod+n",
-            onSelect: () => void createNewTask("新协作任务"),
+            onSelect: () => void newTopic(),
           },
           {
             label: "命令面板…",
@@ -93,15 +83,10 @@ function installDesktopMenu() {
             onSelect: () => sidebarOpen.set(!sidebarOpen()),
           },
           {
-            label: "切换右侧检查器",
+            label: "切换审阅",
             shortcut: "mod+i",
             onSelect: () => {
-              const next = !rightPaneOpen();
-              rightPaneOpen.set(next);
-              if (next) {
-                const tid = selectedTaskId();
-                if (tid) void loadTaskDetails(tid);
-              }
+              togglePanel();
             },
           },
           {
@@ -113,10 +98,7 @@ function installDesktopMenu() {
       },
       {
         label: "窗口",
-        submenu: [
-          { role: "minimize" },
-          { role: "close" },
-        ],
+        submenu: [{ role: "minimize" }, { role: "close" }],
       },
     ]);
   } catch {
@@ -131,28 +113,7 @@ function App() {
     void bootApp();
   }
 
-  return (
-    <View class="flex-1 flex-row bg-sidebar">
-      <If when={sidebarOpen()}>
-        <Sidebar />
-      </If>
-
-      {/* Linear-style inset canvas with calibrated 1px hairline border */}
-      <View
-        class="flex-1 py-1.5 pr-1.5"
-        style={{ paddingLeft: sidebarOpen() ? 0 : 6 }}
-      >
-        <View class="flex-1 overflow-hidden rounded-[10px] border border-canvas-border bg-background">
-          <If when={appMode() === "settings"} else={<WorkspaceView />}>
-            <SettingsView />
-          </If>
-        </View>
-      </View>
-
-      <CommandPalette />
-      <Toaster />
-    </View>
-  );
+  return <Shell />;
 }
 
 mount(() => (
@@ -163,7 +124,8 @@ mount(() => (
     minSize={{ width: 920, height: 620 }}
     defaultPosition="center"
     restoreBounds
-    titleBar={{ style: "hidden", height: 40, controlsOffset: { x: 14, y: 14 } }}
+    transparent
+    titleBar={{ style: "hidden", height: 56, controlsOffset: { x: 14, y: 21 } }}
   >
     <App />
   </Window>
