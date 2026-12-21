@@ -43,6 +43,12 @@
   --toggle-off: #c8cacd;
   --toggle-off-hover: #b8bbbf;
   --handle-active: #0000001f;
+  /* 中性层级跟随深浅主题，语义色只用于状态和交互。 */
+  --subtle: color-mix(in srgb, var(--foreground) 60%, var(--background));
+  --fill-subtle: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  --fill-active: color-mix(in srgb, var(--foreground) 9%, var(--background));
+  --line-soft: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --line-strong: color-mix(in srgb, var(--foreground) 20%, transparent);
   --gutter: 6px;
   --radius: 10px;
   --side: 238px;
@@ -1030,9 +1036,9 @@ aside .nav {
   font-size: 14px;
 }
 .model-tag {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--subtle);
+  font-variant-numeric: tabular-nums;
 }
 .reply .body {
   display: flex;
@@ -1100,53 +1106,172 @@ aside .nav {
   color: var(--foreground);
 }
 
-/* 思考与工具调用折叠块 */
-.trace {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel);
-  overflow: hidden;
-}
-.trace summary {
-  list-style: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
+/* 同一条执行记录可容纳说明、子步骤或原始输出。 */
+.trace, .trace-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  padding: 7px 11px;
-  font-size: 12.5px;
-  color: var(--muted);
-  user-select: none;
+  overflow-wrap: anywhere;
 }
-.trace summary::-webkit-details-marker {
-  display: none;
+.trace {
+  font-size: 14px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
 }
-.trace summary:hover {
-  background: var(--hover);
-  color: var(--foreground);
-}
-.trace summary .chev {
-  margin-left: auto;
-  transition: transform var(--t-fast) var(--ease);
-}
-.trace[open] summary .chev {
-  transform: rotate(180deg);
-}
-.trace-steps {
-  border-top: 1px solid var(--border);
-  padding: 8px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 12.5px;
-}
-.trace-step {
+.trace summary, .trace-row {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  color: var(--muted);
+  list-style: none;
 }
-.trace-step code {
-  font-size: 11.5px;
+.trace summary {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.trace summary::-webkit-details-marker, .worker-log summary::-webkit-details-marker {
+  display: none;
+}
+.trace summary:hover, .trace details[open] > summary {
+  color: var(--foreground);
+}
+.trace summary .i, .trace-row .i {
+  margin-block: 2px;
+}
+.trace .trace-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+.trace .chev {
+  margin: 4px 0 0 -3px;
+  color: var(--muted);
+  transition: transform var(--t-fast) var(--ease);
+}
+.trace details[open] > summary .chev {
+  transform: rotate(90deg);
+}
+.trace-body {
+  margin: 8px 0 2px 7px;
+  padding-left: 16px;
+  border-left: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+.trace-body pre, .trace-data {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--fill-subtle);
+  color: var(--foreground);
+  white-space: pre-wrap;
+  font: 12px/1.65 var(--mono);
+  overflow-wrap: anywhere;
+}
+.trace .failed > summary, .trace .failed.trace-row, .response-state.failed {
+  color: var(--danger-fg);
+}
+.trace .pending {color: var(--muted)}
+.trace .running > summary, .trace .running.trace-row {color: var(--foreground)}
+.trace .dot {margin: 6px 4px 0 5px}
+.trace .trace-row .dot {animation: none}
+.trace-links {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+  gap: 4px;
+}
+.trace-links button {font-size: inherit; padding: 2px 6px}
+.trace-links button:hover {color: var(--foreground)}
+.trace-links .ref-chip {color: var(--info-fg)}
+.trace-body .trace {font-size: 13px}
+.trace-body .trace-body {padding-left: 11px}
+.trace-file {
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  font-size: 13px;
+  min-width: 0;
+  padding: 3px 5px;
+}
+.trace-file small {margin-left: auto}
+.trace-file .added {color: var(--diff-add-fg)}
+.trace-file .deleted {color: var(--diff-del-fg)}
+.activity {margin-left: var(--reply-indent); container-type: inline-size}
+.activity .responses {margin-top: 14px}
+.activity > button {margin-top: 10px}
+.worker-log {margin-top: 3px; font-size: 12px; color: var(--muted)}
+.worker-log > summary {list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px}
+.worker-log > summary:hover {color: var(--foreground)}
+.worker-log[open] > summary .i {transform: rotate(90deg)}
+.worker-log .trace {margin-block: 7px; font-size: 13px}
+.response-head .role-name {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 22px;
+  margin-inline: -4px;
+}
+.gate-record > .trace {margin: 4px 0 8px}
+.gate-record > .trace summary {font-size: 13px}
+.gate-resolved > .flex {min-width: 0; flex-wrap: wrap}
+.gate-resolved .badge {flex: none}
+#bottom {position: relative}
+#latest {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  background: var(--field);
+  border: 1px solid var(--input);
+}
+#latest:hover {background: var(--fill-active)}
+#latest:active:not(:disabled) {transform: translateX(-50%) scale(.98)}
+#feed {overflow-anchor: none}
+#ref-preview {
+  position: fixed;
+  z-index: 30;
+  padding: 12px 14px;
+  font-size: 13px;
+  max-width: min(360px, 88vw);
+  border-radius: 11px;
+  background: var(--popover);
+  box-shadow: var(--raised);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+#ref-preview small {display: block; margin-top: 4px}
+#ref-preview pre {font: 12px/1.55 var(--mono); white-space: pre-wrap; margin: 6px 0 0}
+#ref-preview::before {content: ''; position: absolute; inset: -7px 0; z-index: -1}
+.diff-line.located, .gate-card:focus-visible {
+  outline: 2px solid var(--selection);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.context-ring {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: conic-gradient(currentColor var(--used), var(--line-strong) 0);
+  mask: radial-gradient(circle, transparent 44%, black 49%);
+}
+.tools .context-high {color: var(--warning-fg)}
+.context-summary {display: grid; gap: 7px; padding: 8px; max-width: 280px; font-size: 13px}
+.context-summary progress {width: 100%; height: 6px; accent-color: var(--selection)}
+@container (max-width: 480px) {
+  .tools button {padding-inline: 4px}
+  #relay-strip {flex-wrap: wrap; gap: 3px}
+  #relay-strip small {display: none}
+  .trace-body {padding-left: 10px}
+  .trace-body .trace-body {padding-left: 7px; margin-left: 3px}
+}
+@container (max-width: 340px) {
+  .tools {flex-wrap: wrap}
+  .gate-record .trace {font-size: 12px}
+  .tools [data-act='access'] .i {display: none}
 }
 
 /* 子 Agent 与并行验收共用协作时间线。 */
@@ -1219,8 +1344,8 @@ aside .nav {
 /* 接力失败恢复卡片 */
 .error-card {
   margin-left: var(--reply-indent);
-  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
-  background: var(--danger-bg);
+  border: 1px solid var(--input);
+  background: var(--background);
   border-radius: 11px;
   padding: 11px 13px;
   display: flex;
@@ -2513,6 +2638,7 @@ select {
     <div id="view">
       <div id="feed" class="scroll"><div id="messages" class="column"></div></div>
       <div class="column" id="bottom">
+        <button type="button" id="latest" data-act="latest" hidden>回到最新 ↓</button>
         <div id="empty-hero" class="empty-hero" hidden></div>
         <div id="relay-strip" class="flex" hidden></div>
         <div id="composer">
@@ -2533,6 +2659,7 @@ select {
 <footer id="dock" aria-label="程序坞"></footer>
 </main>
 
+<div id="ref-preview" role="tooltip" hidden></div>
 <div id="menu" hidden></div>
 <dialog></dialog>
 <dialog id="prefs" aria-label="全局设置"></dialog>
@@ -2562,6 +2689,7 @@ select {
 <symbol id="i-ChevronsUpDown" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
 <symbol id="i-ArrowUp" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
 <symbol id="i-Square" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-Clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 <symbol id="i-Activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
 <symbol id="i-ShieldCheck" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
 <symbol id="i-Shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
@@ -2883,6 +3011,7 @@ const conversation = (project, title = '', messages = [], extra = {}) => ({
   title,
   messages,
   draft: '',
+  context: { used: messages.length ? 38400 : 3200, compacting: false, summary: '' },
   targets: [],
   skill: null,
   access: space.access,
@@ -2935,16 +3064,15 @@ let threads = [
       figure: true,
       trace: {
         running: false,
-        duration: '2.1s',
-        label: '已思考并执行 3 个工具调用',
+        duration: '2.1 秒',
         steps: [
-          { tool: 'lila_task_context_read', detail: '读取项目主群聊与当前白板状态' },
-          { tool: 'git_diff', detail: '扫描 apps/desktop/src 下 2 个改动文件' },
-          { tool: 'lila_artifact_write', detail: '写入 spec.md v2（+3 / -2）' },
+          { tool: 'lila_task_context_read', detail: '读取主群聊和任务白板', args: 'project: Lila Code', result: '已加载目标和决议' },
+          { tool: 'git_diff', inspect: true, detail: '检查桌面端的 2 个改动文件', args: 'git diff --stat apps/desktop/src', result: '2 files changed, 42 insertions(+), 14 deletions(-)' },
+          { tool: 'lila_artifact_write', detail: '更新 spec.md 至 v2', args: 'spec.md', result: '+3 / -2', file: 'spec.md' },
         ],
       },
       bullets: [
-        '所有共享文档沉淀在版本号工件中，如点击可直接查看 {{ref:doc:spec.md:spec.md v2}}；',
+        '由 {{ref:role:2:@审查员}} 核对 {{ref:doc:spec.md:spec.md v2}} 和示例提交 {{ref:commit:a32d4f1:a32d4f1}}。',
         '代码变更集中在 {{ref:diff:Shell.tsx:Shell.tsx:42}} 与 {{ref:diff:Composer.tsx:Composer.tsx:88}}，保持原生实色控件与毛玻璃窗壳分层。',
       ],
       codeBlock: {
@@ -2969,12 +3097,11 @@ let threads = [
         modelLabel: 'Gemini 3 Pro · 高',
         trace: {
           running: false,
-          duration: '4.8s',
-          label: '已调度 2 个协作步骤',
+          duration: '4.8 秒',
           steps: [
-            { tool: 'lila_artifact_write', detail: '写入 spec.md v1' },
-            { tool: 'lila_invoke_agent', detail: '拉起 审查员（只读）审阅 spec.md v1' },
-            { tool: 'lila_request_human_review', detail: '发起 Spec v2 人工确认' },
+            { tool: 'lila_artifact_write', detail: '保存方案初稿', args: 'spec.md', result: 'v1' },
+            { tool: 'lila_invoke_agent', detail: '邀请两位成员交叉审阅', args: 'spec.md v1', result: '2 responses' },
+            { tool: 'lila_request_human_review', detail: '提交 Spec v2 等待确认', args: 'spec.md v2', result: 'gate-spec-v2', file: 'spec.md' },
           ],
         },
         workers: {
@@ -2984,6 +3111,7 @@ let threads = [
               model: 'Claude Sonnet 4.6',
               status: 'completed',
               statusLabel: '已完成',
+              steps: [{ tool: 'read_file', detail: '已检查设置与抽屉设计', args: 'spec.md v1', result: '已检查设置与抽屉设计' }],
               summary: '设置弹窗重叠和深色头像高光问题已解决。建议支持拖拽调整审阅抽屉宽度。',
             },
             {
@@ -2991,6 +3119,7 @@ let threads = [
               model: 'GPT-5.4',
               status: 'completed',
               statusLabel: '已完成',
+              steps: [{ tool: 'git_diff', detail: '核对 2 个改动文件', args: 'git diff --stat', result: '2 files changed' }],
               summary: '适配 NSH 的改动较小，主要涉及 Shell.tsx 和 Composer.tsx。',
             },
           ],
@@ -3025,7 +3154,7 @@ let threads = [
   ),
   conversation(0, '并行双模型验收', [
     ask('代码已改完，请并行启动工程师与审查员做一次独立验收。'),
-    reply('正在并行执行双模型独立验收，结果实时汇总至 {{ref:doc:acceptance.md:acceptance.md v1}}：', 0, {
+    reply('两位成员已完成独立验收，结果汇总至 {{ref:doc:acceptance.md:acceptance.md v1}}：', 0, {
       modelLabel: 'GPT-5.4 · 高',
       workers: {
         items: [
@@ -3034,6 +3163,7 @@ let threads = [
             model: 'GPT-5.4 · workspace',
             status: 'completed',
             statusLabel: '验收通过',
+            steps: [{ tool: 'test', detail: '4 项交互测试通过', args: 'nsh test apps/desktop', result: '4 passed' }],
             summary: '编译、类型检查与快捷键交互全部通过，未发现状态同步竞态。',
           },
           {
@@ -3041,6 +3171,7 @@ let threads = [
             model: 'Claude Sonnet 4.6 · 只读',
             status: 'completed',
             statusLabel: '验收通过',
+            steps: [{ tool: 'git_diff', detail: '审阅 2 个文件的代码差异', args: 'git diff --stat', result: '+42 -14' }],
             summary: '核对全部 Diff 边界与深色模式可读性，确认无视觉与无障碍回归。',
           },
         ],
@@ -3060,6 +3191,8 @@ let threads = [
     }),
   ]),
 ]
+
+const demoThreads = threads.slice(0, 3)
 
 // 每个项目拥有永久固定的主群聊
 let roots = projects.map((p, i) =>
@@ -3144,9 +3277,10 @@ function diagram(expanded = false) {
 /* ========== 渲染富文本片段（行内代码 + 可点击工件/Diff 胶囊） ========== */
 function richText(str) {
   let out = esc(str)
-  out = out.replace(/\{\{ref:(doc|diff):([^:}]+):([^}]+)\}\}/g, (_, kind, target, label) => {
-    const icon = kind === 'doc' ? 'FileText' : 'GitCompare'
-    return `<button type="button" class="ref-chip" data-act="openRef:${kind}:${esc(target)}" title="在审阅面板查看 ${esc(target)}">${ic(icon, 'xs')}${esc(label)}</button>`
+  out = out.replace(/\{\{ref:(doc|diff|role|commit):([^:}]+):([^}]+)\}\}/g, (_, kind, target, label) => {
+    const icon = { doc: 'FileText', diff: 'GitCompare', role: 'Users', commit: 'GitBranch' }[kind]
+    const line = kind === 'diff' ? label.match(/:\d+$/)?.[0] || '' : ''
+    return `<button type="button" class="ref-chip" data-act="openRef:${kind}:${target}${line}">${ic(icon, 'xs')}${label}</button>`
   })
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>')
   return out
@@ -3285,7 +3419,7 @@ function overviewSummaryHtml() {
         : (pending.length
             ? `<div class="overview-alert flex">
                 <div class="flex grow truncate">${ic('AlertTriangle', 'small')}<span class="truncate"><b>待确认：</b>${esc(pending[0].gate.title)}（${esc(pending[0].conv.title)}）</span></div>
-                ${btn('jumpGate:' + convPath(pending[0].conv), '前往处理', '前往处理待确认事项', 'solid')}
+                ${btn('jumpGate:' + convPath(pending[0].conv) + ':' + pending[0].gate.id, '前往处理', '前往处理待确认事项', 'solid')}
               </div>`
             : '') +
           `<div class="overview-projects">${
@@ -3312,19 +3446,225 @@ function overviewSummaryHtml() {
   </section>`
 }
 
-/* ========== 审批卡片渲染 ========== */
+/* ========== 执行记录与成员时间线 ========== */
+function traceRow(id, label, body = '', { icon = 'Check', state = 'done', meta = '', open = false } = {}) {
+  const stateIcon = { failed: 'AlertTriangle', pending: 'Clock', stopped: 'Square' }
+  const marker = state === 'running' ? '<span class="dot pulse"></span>' : ic(stateIcon[state] || icon)
+  const head = `${marker}<span>${esc(label)}</span>${meta ? `<span class="trace-meta">${esc(meta)}</span>` : ''}`
+  if (!body) return `<div class="trace-row ${state}">${head}</div>`
+  return `<details class="${state}" data-fold="${esc(id)}" ${open ? 'open' : ''}>
+    <summary>${head}${ic('ChevronRight', 'xs chev')}</summary>
+    <div class="trace-body">${body}</div>
+  </details>`
+}
+
+function toolSteps(steps, prefix) {
+  return steps.map((step, index) => {
+    const { tool, detail, args, result, state, file } = step
+    const lines = [tool, args, result].filter(Boolean).join('\n')
+    const related = step.inspect ? inspections(current) : ''
+    const link = file ? richText(`{{ref:doc:${file}:${file}}}`) : ''
+    return traceRow(`${prefix}-${index}`, detail, `${related}<pre>${esc(lines)}</pre>${link}`, {
+      state, open: state === 'failed', icon: tool === 'git_diff' ? 'GitCompare' : 'Check',
+    })
+  }).join('')
+}
+
+function fileSummary(files) {
+  return files.map(f => btn(`openRef:diff:${f.name}`,
+    `${ic('FileText', 'small')}<span class="truncate">${esc(f.name)}</span>
+      <small class="flex"><span class="added">+${f.add}</span><span class="deleted">−${f.del}</span></small>`,
+    '查看改动 ' + f.name, 'trace-file')).join('')
+}
+
+function traceHtml(message, index) {
+  const { trace, workers } = message
+  const prefix = `turn-${index}`
+  const count = workers ? `${workers.items.length} 位成员参与 · ` : ''
+  const title = `${count}${trace.running ? '执行中' : '已完成'} ${trace.steps.length} 次调用`
+  return `<div class="trace">${traceRow(prefix, title, toolSteps(trace.steps, prefix), {
+    icon: 'Activity', meta: trace.duration, open: trace.running, state: trace.running ? 'running' : 'done',
+  })}</div>`
+}
+
+function workerTimeline(items, prefix) {
+  return `<div class="responses">${items.map((w, i) => {
+    const name = people[w.role] || '成员'
+    const marker = w.status === 'completed' ? ic('Check', 'small') :
+      `<span class="dot ${w.status === 'running' ? 'pulse' : w.status === 'failed' ? 'err' : ''}"></span>`
+    const id = `${prefix}-worker-${i}`
+    const log = w.steps?.length ? `<details class="worker-log" data-fold="${id}">
+      <summary>${w.steps.length} 次调用${ic('ChevronRight', 'xs')}</summary>
+      <div class="trace">${toolSteps(w.steps, id)}</div>
+    </details>` : ''
+    return `<section class="stream-response">
+      <div class="response-head flex">
+        ${bot(w.role)}
+        <button class="role-name" data-act="openRef:role:${w.role}">${esc(name)}</button>
+        <small>${esc(w.model)}</small>
+        <span class="grow"></span>
+        <span class="response-state flex ${w.status}">${marker}${esc(w.statusLabel)}</span>
+        ${btn('intervene:' + w.role, ic('AtSign', 'small') + ' 插话', '向' + name + '插话 / 接管')}
+      </div>
+      <p>${esc(w.summary)}</p>${log}
+    </section>`
+  }).join('')}</div>`
+}
+
+function terminal(id, command, lines, state, elapsed, open = false) {
+  const status = { running: '执行中', done: '退出码 0', failed: '退出码 1', stopped: '已停止' }
+  const output = `<pre>${esc(lines.join('\n'))}</pre>`
+  return traceRow(id, command, output, {
+    state, icon: 'Terminal', open, meta: [status[state], elapsed].filter(Boolean).join(' · '),
+  })
+}
+
+function testReport(id, failed) {
+  const suite = traceRow(id + '-shell', '窗口布局 · 2 项通过',
+    traceRow('', '侧栏宽度') + traceRow('', '抽屉拖拽'))
+  const failure = `<pre>期望：停止生成\n实际：发送\nComposer.tsx:88</pre>
+    <div class="trace-links flex">${richText('{{ref:diff:Composer.tsx:Composer.tsx:88}}')}</div>`
+  const state = failed ? 'failed' : 'done'
+  const composer = traceRow(id + '-composer', failed ? '输入区 · 1 项失败' : '输入区 · 2 项通过',
+    traceRow('', '保留草稿') + traceRow(id + '-assert', '运行中显示停止按钮', failed ? failure : '', { state, open: failed }),
+    { state, open: failed })
+  return traceRow(id, failed ? '4 项测试 · 1 项失败' : '4 项测试全部通过', suite + composer,
+    { state, open: failed, icon: 'Check' })
+}
+
+function permissionResult(g) {
+  const run = g.execution
+  if (!run) return ''
+  if (run.phase === 'queued') return '<small role="status">等待执行</small>'
+  const lines = ['启动 macOS 测试…', '构建桌面应用通过', '已更新 2 份快照 · 4 项测试通过']
+  const done = run.phase === 'done'
+  return `<div class="trace">${terminal(g.id + '-command', g.command, lines.slice(0, run.count), run.phase, done ? '2.4 秒' : '', !done)}
+    ${done ? testReport(g.id + '-tests', false) : ''}</div>`
+}
+
+// 演示审批只变更本地状态。授权事件与模拟命令的输出分开。
+function runPermission(t, gate) {
+  const run = gate.execution = { phase: 'queued', count: 0 }
+  function advance() {
+    if (gate.execution !== run || gate.status !== 'approved') return
+    run.phase = ++run.count === 3 ? 'done' : 'running'
+    if (t === current && tab < 0) updateBlock(gate.id, gateCardHtml(gate), true)
+    if (run.phase !== 'done') setTimeout(advance, 900)
+  }
+  setTimeout(advance, 600)
+}
+
+function gatesHtml(t) {
+  const resolved = t.gates.filter(g => g.status !== 'pending').map(gateCardHtml).join('')
+  const pending = pendingGates(t).map(gateCardHtml).join('')
+  return `<div class="gate-list" data-block="gates">${resolved}${pending ? `<div class="decision-group">${pending}</div>` : ''}</div>`
+}
+
+function inspections(t) {
+  const files = t.diffFiles
+  const read = files.map(f => {
+    const lines = f.lines.filter(l => l.type !== 'del')
+    const file = f.name.split('/').pop()
+    const first = lines[0].ln
+    return traceRow('read-' + first, `读取 ${file} 第 ${first}–${lines.at(-1).ln} 行`,
+      `<pre>${esc(lines.map(l => l.text).join('\n'))}</pre>` + richText(`{{ref:diff:${file}:${file}:${first}}}`),
+      { icon: 'FileText' })
+  }).join('')
+  const matches = files.map(f => ({ ...f, lines: f.lines.filter(l => l.type !== 'del' && /Pane|Button/.test(l.text)) }))
+  const results = matches.map(f => {
+    const name = f.name.split('/').pop()
+    return traceRow('match-' + name, `${name} · ${f.lines.length} 处`,
+      f.lines.map(l => richText(`{{ref:diff:${name}:${name}:${l.ln}}}`) + `<pre>${esc(l.text)}</pre>`).join(''))
+  }).join('')
+  return fileSummary(files) +
+    traceRow('search', `搜索 Pane 或 Button · ${matches.reduce((n, f) => n + f.lines.length, 0)} 处匹配`,
+      results, { icon: 'Search' }) + read
+}
+
+function activityHtml(t) {
+  const { step, failed, stopped } = t.activity
+  const tested = step >= 3
+  const done = step === 4
+  const state = stopped ? 'stopped' : failed ? 'failed' : done ? 'done' : 'running'
+  const plan = ['检查工作区', '构建桌面应用', '运行交互测试', '复核结果']
+  const finished = plan.slice(0, step).map(label => traceRow('', label)).join('')
+  const queue = plan.slice(step).map((label, i) => traceRow('', label, '', {
+    state: i || stopped ? 'pending' : state, meta: stopped ? '已停止' : i ? '等待上一步' : failed ? '待重试' : '进行中',
+  })).join('')
+  const progress = traceRow('plan', `执行计划 · ${step}/${plan.length}`,
+    queue + traceRow('finished', `已完成 ${step} 项`, finished), { state, open: !done && !stopped })
+  const logs = ['开始执行桌面交互测试', '✓ 窗口布局 (2)', '✓ 输入区 · 保留草稿',
+    failed ? '✗ 输入区 · 运行中显示停止按钮\n  Composer.tsx:88' : '✓ 输入区 · 运行中显示停止按钮']
+  const checks = terminal('build', 'nsh build apps/desktop', ['Build succeeded'], 'done', '1.2 秒') +
+    terminal('tests', 'nsh test apps/desktop', logs.slice(0, t.activity.count),
+      tested ? 'done' : state, tested || failed ? '6 秒' : '', !tested && !stopped) +
+    (tested || failed ? testReport('report', !!failed) : '')
+  const engineer = {
+    role: 1, model: roleModelText(roles[1]),
+    status: tested ? 'completed' : state,
+    statusLabel: tested ? '已完成' : failed ? '失败' : stopped ? '已停止' : `运行中 · ${(t.activity.count - 1) * 2} 秒`,
+    summary: tested ? '桌面构建和 4 项交互测试通过。' : failed ? '停止按钮的文案与预期不符。' :
+      stopped ? '已中止测试。' : '正在验证侧栏拖拽和输入区的运行状态。',
+    steps: [{ tool: 'test', detail: '运行桌面测试', args: 'nsh test apps/desktop', result: logs.slice(0, t.activity.count).join('\n') }],
+  }
+  const reviewer = {
+    role: 2, model: roleModelText(roles[2]), status: done ? 'completed' : stopped ? 'stopped' : tested ? 'running' : 'pending',
+    statusLabel: done ? '已完成' : stopped ? '已停止' : tested ? '运行中 · 2 秒' : '等待中',
+    summary: done ? '已核对改动，未发现回归。' : stopped ? '已取消复核。' : tested ? '正在核对改动与测试结果。' : '等待工程师完成交互测试。',
+    steps: tested ? [{ tool: 'git_diff', detail: '复核代码差异', args: 'git diff --stat', result: '2 files changed, 42 insertions(+), 14 deletions(-)' }] : [],
+  }
+  return `<section class="activity" data-block="activity">
+    <div class="trace">${progress}${checks}</div>
+    ${workerTimeline([engineer, reviewer], 'live')}
+    ${failed ? btn('retryRelay', ic('RotateCw', 'small') + '重试测试', '重试测试', 'outline') : ''}
+  </section>`
+}
+
+function startRun(t, failed = false) {
+  const run = t.activity = { after: t.messages.length - 1, step: 2, count: failed ? 4 : 1, failed }
+  t.running = !failed
+  t.status = failed ? 'failed' : 'running'
+  t.relayFailure = null
+  t.relay = failed ? null : { names: ['工程师', '审查员'], index: 0 }
+  if (failed) return
+  function tick() {
+    if (t.activity !== run || !t.running) return
+    if (run.step === 3) {
+      run.step = 4
+      t.running = false
+      t.status = 'active'
+      t.relay = null
+    } else if (++run.count === 4) {
+      run.step = 3
+      t.relay.index = 1
+    }
+    if (t === current && tab < 0) {
+      updateBlock('activity', activityHtml(t), true)
+      if (run.step >= 3) {
+        const following = atEnd() && !selected(transcript)
+        controls()
+        if (following) feed.scrollTop = feed.scrollHeight
+      }
+    }
+    if (t.running) setTimeout(tick, 2000)
+    else sidebar()
+  }
+  setTimeout(tick, 2000)
+}
+
+/* ========== 审批卡片与处理记录 ========== */
 function gateCardHtml(g) {
   if (g.status !== 'pending') {
-    const labelMap = { approved: '已批准', revision_requested: '已要求修改', rejected: '已拒绝' }
+    const labelMap = { approved: g.kind === 'permission_approval' ? '已允许本次' : '已批准', revision_requested: '已要求修改', rejected: '已拒绝' }
     const clsMap = { approved: 'ok', revision_requested: 'warn', rejected: 'err' }
-    return `<div class="gate-resolved flex">
+    return `<div class="gate-record" data-block="${g.id}"><div class="gate-resolved flex">
       <div class="flex"><span class="badge ${clsMap[g.status]}">${labelMap[g.status]}</span><span>${esc(g.title)}</span></div>
       ${g.comment ? `<small>批注：${esc(g.comment)}</small>` : '<small>刚刚</small>'}
-    </div>`
+    </div>${g.risk ? `<small class="muted">申请范围 · ${esc(g.risk)}</small>` : ''}${permissionResult(g)}</div>`
   }
   const isPerm = g.kind === 'permission_approval'
   const approve = isPerm ? '允许本次' : '批准并继续'
-  return `<section class="gate-card" data-gate="${esc(g.id)}">
+  return `<section class="gate-card" tabindex="-1" data-gate="${esc(g.id)}">
     <span class="gate-icon">${ic(isPerm ? 'ShieldAlert' : 'FileText')}</span>
     <div>
       <div class="gate-head flex">
@@ -3337,12 +3677,9 @@ function gateCardHtml(g) {
       isPerm
         ? `<div class="cmd-box flex"><span>${esc(g.command)}</span></div>`
         : g.artifact
-          ? btn(
-              'openRef:doc:' + g.artifact + ':diff',
-              `<span class="truncate">${esc(g.artifact)}<small class="version">${esc(g.versionLabel)}</small></span>查看差异${ic('ChevronRight', 'small')}`,
-              '查看差异 ' + g.artifact + ' ' + g.versionLabel,
-              'gate-file',
-            )
+          ? `<button class="gate-file" data-act="openRef:doc:${esc(g.artifact)}:diff">
+              <span class="truncate">${esc(g.artifact)}<small class="version">${esc(g.versionLabel)}</small></span>查看差异${ic('ChevronRight', 'small')}
+            </button>`
           : ''
     }
     ${isPerm ? '' : `<input class="gate-comment" id="comment-${esc(g.id)}" data-gate-comment="${esc(g.id)}"
@@ -3367,22 +3704,7 @@ function gateCardHtml(g) {
 /* ========== 消息流渲染 ========== */
 function renderReplyBody(m, msgIdx) {
   let html = ''
-  if (m.trace) {
-    html += `<details class="trace" ${m.trace.running ? 'open' : ''}>
-      <summary>
-        <span class="dot ${m.trace.running ? 'pulse' : 'ok'}"></span>
-        <span>${esc(m.trace.label)}</span>
-        ${m.trace.duration ? `<small>· ${esc(m.trace.duration)}</small>` : ''}
-        ${ic('ChevronDown', 'xs chev')}
-      </summary>
-      <div class="trace-steps">${m.trace.steps
-        .map(
-          (s) =>
-            `<div class="trace-step"><code>${esc(s.tool)}</code><span class="muted">${esc(s.detail)}</span></div>`,
-        )
-        .join('')}</div>
-    </details>`
-  }
+  if (m.trace) html += traceHtml(m, msgIdx)
   if (m.text) html += `<p>${richText(m.text)}</p>`
   if (m.figure) html += diagram()
   if (m.bullets?.length) {
@@ -3397,31 +3719,223 @@ function renderReplyBody(m, msgIdx) {
       <pre><code>${esc(m.codeBlock.code)}</code></pre>
     </div>`
   }
-  if (m.workers) {
-    html += `<div class="responses">${m.workers.items
-      .map((w) => {
-        const name = people[w.role] || '成员'
-        const status = w.status === 'completed'
-          ? ic('Check', 'small')
-          : `<span class="dot ${w.status === 'running' ? 'pulse' : 'err'}"></span>`
-        return `<section class="stream-response">
-          <div class="response-head flex">
-            ${bot(w.role)}
-            <strong>${esc(name)}</strong>
-            <small>${esc(w.model)}</small>
-            <span class="grow"></span>
-            <span class="response-state flex">${status}${esc(w.statusLabel)}</span>
-            ${btn('intervene:' + w.role, ic('AtSign', 'small') + ' 插话', '向' + name + '插话 / 接管')}
-          </div>
-          <p>${esc(w.summary)}</p>
-        </section>`
-      })
-      .join('')}</div>`
-  }
+  if (m.workers) html += workerTimeline(m.workers.items, 'turn-' + msgIdx)
   return html
 }
 
-function messages(scrollToBottom = false) {
+// 每个话题独立记录阅读位置。只有用户亲自切换的折叠项才覆盖自动展开规则。
+const feed = $('#feed')
+const transcript = $('#messages')
+const latest = $('#latest')
+const reading = new WeakMap()
+let mounted
+function reader(t) {
+  if (!reading.has(t)) reading.set(t, { folds: new Map(), unread: false })
+  return reading.get(t)
+}
+function atEnd() {
+  return feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 6
+}
+function selected(node) {
+  const selection = getSelection()
+  return !selection.isCollapsed && selection.containsNode(node, true)
+}
+function showLatest() {
+  if (!mounted) return
+  const state = reader(mounted)
+  if (atEnd()) state.unread = false
+  if (feed.scrollTop > 0) state.scrolled = true
+  latest.hidden = atEnd() || (!state.unread && !state.scrolled && !mounted.running)
+  latest.textContent = state.unread ? '有新进展 ↓' : '回到最新 ↓'
+}
+function rememberPosition() {
+  if (!mounted || !feed.clientHeight) return
+  const state = reader(mounted)
+  const top = feed.getBoundingClientRect().top
+  const anchor = [...transcript.querySelectorAll('[data-block], [data-fold], [data-gate]')]
+    .filter(el => {
+      const r = el.getBoundingClientRect()
+      return r.height && r.top <= top && r.bottom > top
+    }).pop()
+  state.position = {
+    scroll: feed.scrollTop,
+    key: anchor?.dataset.fold || anchor?.dataset.block || anchor?.dataset.gate,
+    offset: anchor && anchor.getBoundingClientRect().top - top,
+    follow: atEnd() && !selected(transcript) && !transcript.contains(document.activeElement),
+  }
+}
+function restorePosition(scope, newTurn = false, progress = false) {
+  const state = reader(current)
+  const pos = state.position
+  scope.querySelectorAll('[data-fold]').forEach(el => {
+    if (state.folds.has(el.dataset.fold)) el.open = state.folds.get(el.dataset.fold)
+  })
+  if (newTurn) {
+    const last = [...transcript.querySelectorAll('.bubble')].pop()
+    if (last) feed.scrollTop += last.getBoundingClientRect().top - feed.getBoundingClientRect().top - 36
+  } else if (pos?.follow || (!pos && (current.activity || current.relayFailure || current.gates.length || current.messages.length > 2))) {
+    feed.scrollTop = feed.scrollHeight
+  } else {
+    const el = pos?.key && transcript.querySelector(
+      `[data-block="${pos.key}"], [data-fold="${pos.key}"], [data-gate="${pos.key}"]`)
+    if (el?.offsetHeight) feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - pos.offset
+    else feed.scrollTop = pos?.scroll || 0
+    if (progress) state.unread = true
+  }
+  showLatest()
+  syncHeaderScroll()
+}
+feed.addEventListener('scroll', showLatest, { passive: true })
+new ResizeObserver(showLatest).observe(transcript)
+transcript.addEventListener('click', e => {
+  const details = e.target.closest('summary')?.parentElement
+  if (details?.dataset.fold) reader(current).folds.set(details.dataset.fold, !details.open)
+})
+
+// 定时输出只替换自身，保留其他段落的选区、批注输入和键盘焦点。
+function updateBlock(id, html, progress = false) {
+  const block = transcript.querySelector(`[data-block="${id}"]`)
+  if (!block) return
+  if (!progress) reader(current).deferred?.clear()
+  if (progress && selected(block)) {
+    reader(current).deferred ??= new Map()
+    reader(current).deferred.set(id, html)
+    return
+  }
+  rememberPosition()
+  const focused = block.contains(document.activeElement) ? document.activeElement : null
+  const fold = focused?.closest('[data-fold]')?.dataset.fold
+  const template = document.createElement('template')
+  template.innerHTML = html.trim()
+  const next = template.content.firstElementChild
+  block.replaceWith(next)
+  restorePosition(next, false, progress)
+  if (focused?.dataset.act) next.querySelector(`[data-act="${focused.dataset.act}"]`)?.focus({ preventScroll: true })
+  else if (fold) next.querySelector(`[data-fold="${fold}"] > summary`)?.focus({ preventScroll: true })
+}
+document.addEventListener('selectionchange', () => {
+  if (!mounted || mounted !== current || selected(transcript)) return
+  const pending = reader(current).deferred
+  pending?.forEach((html, id) => updateBlock(id, html, true))
+  pending?.clear()
+})
+
+const preview = $('#ref-preview')
+let previewTimer, previewAnchor
+function hidePreview() {
+  clearTimeout(previewTimer)
+  preview.hidden = true
+  previewAnchor?.removeAttribute('aria-describedby')
+  previewAnchor = null
+}
+function previewContent(anchor) {
+  const [, kind, key, line] = anchor.dataset.act.split(':')
+  if (kind === 'role') {
+    const role = roles[key]
+    if (!role) return ''
+    const active = current.running && current.relay?.names[current.relay.index] === people[key]
+    return `<strong>${esc(people[key])}</strong> · ${active ? '执行中' : '空闲'}
+      <small>${esc(roleModelText(role))}</small>${esc(role.prompt)}`
+  }
+  if (kind === 'doc') {
+    const doc = current.artifacts.find(a => a.name === key)
+    if (!doc) return ''
+    return `<strong>${esc(key)} · v${doc.version}</strong> · ${esc(doc.author)}
+      <small>${esc(doc.preview.slice(1).map(s => s.split('**')[1] || s).join('、'))}</small>`
+  }
+  if (kind === 'commit') return `<strong>${esc(key)} · 调整窗口分栏与输入区</strong><small>2 个文件　+42 −14</small>`
+  const file = current.diffFiles.find(f => f.name.endsWith(key))
+  if (!file) return ''
+  const lines = file.lines.filter(l => l.type !== 'del')
+  return `<strong>${esc(key)}${line ? ':' + esc(line) : ''}</strong>
+    <pre>${esc(lines.map(l => `${l.ln}  ${l.text}`).join('\n'))}</pre>`
+}
+function showPreview(anchor) {
+  hidePreview()
+  const content = previewContent(anchor)
+  if (!content || !anchor.isConnected) return
+  previewAnchor = anchor
+  anchor.setAttribute('aria-describedby', preview.id)
+  preview.innerHTML = content
+  preview.hidden = false
+  const r = anchor.getBoundingClientRect()
+  const w = preview.offsetWidth, h = preview.offsetHeight
+  preview.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + 'px'
+  preview.style.top = (r.top > h + 14 ? r.top - h - 6 : r.bottom + 6) + 'px'
+}
+const previewTargets = '.ref-chip, .role-name, .gate-file'
+transcript.addEventListener('pointerover', e => {
+  const anchor = e.target.closest(previewTargets)
+  if (!anchor || e.pointerType === 'touch') return
+  clearTimeout(previewTimer)
+  if (previewAnchor !== anchor) previewTimer = setTimeout(() => {
+    if (anchor.matches(':hover')) showPreview(anchor)
+  }, 220)
+})
+transcript.addEventListener('pointerout', e => {
+  if (!e.target.closest(previewTargets)) return
+  clearTimeout(previewTimer)
+  previewTimer = setTimeout(hidePreview, 140)
+})
+transcript.addEventListener('focusin', e => {
+  if (e.target.matches(previewTargets)) requestAnimationFrame(() => {
+    if (e.target.matches(':focus-visible')) showPreview(e.target)
+  })
+})
+transcript.addEventListener('focusout', hidePreview)
+preview.addEventListener('pointerenter', () => clearTimeout(previewTimer))
+preview.addEventListener('pointerleave', hidePreview)
+document.addEventListener('scroll', () => {
+  if (!preview.hidden) hidePreview()
+}, true)
+document.addEventListener('click', hidePreview, true)
+window.addEventListener('resize', hidePreview)
+
+function locateDiff(target, line) {
+  const i = current.diffFiles.findIndex(f => f.name.endsWith(target))
+  const file = $(`#right [data-diff-idx="${i}"]`)
+  if (!file) return
+  const item = [...file.querySelectorAll('.diff-line:not(.del)')].find(el => el.querySelector('.ln').textContent === line)
+  item?.classList.add('located')
+  ;(item || file).scrollIntoView({ block: 'nearest' })
+}
+
+function contextButton() {
+  const { used, compacting } = current.context
+  const label = compacting ? '压缩中…' : `${Math.round(used / 1280)}%`
+  return btn('context', `<span class="context-ring" style="--used:${used / 1280}%"></span>${label}`,
+    `上下文占用 ${label}`, used >= 102400 ? 'context-high' : '')
+}
+function contextMenu() {
+  const { used, compacting, summary } = current.context
+  return `<div class="context-summary">
+    <strong>上下文占用 · ${Math.round(used / 1280)}%</strong>
+    <progress aria-label="上下文占用" value="${used}" max="128000"></progress>
+    <small>${used.toLocaleString()} / 128,000 tokens · 估算</small>
+    ${summary ? `<small>${esc(summary)}</small>` : '将早期消息归纳成摘要，保留聊天记录。'}
+    ${compacting ? '正在整理摘要…' : btn('compact', '压缩上下文', '压缩上下文', 'outline')}
+  </div>`
+}
+function compactContext(t) {
+  const context = t.context
+  if (context.compacting) return
+  context.compacting = true
+  controls()
+  setTimeout(() => {
+    if (context !== t.context) return
+    context.compacting = false
+    context.used = Math.ceil(context.used * 0.4)
+    context.summary = t === demoThreads[0]
+      ? '已压缩 · 桌面端负责交互与审阅，Core 管理任务与审批。保留 Spec v2 和两处代码改动。'
+      : `已压缩 · 保留「${t.title}」的任务目标、决议与最近消息。`
+    if (t !== current || tab >= 0) return
+    controls()
+    if (popupAnchor?.dataset.act === 'context') popup($('[data-act="context"]'), contextMenu())
+    notify(context.summary)
+  }, 1200)
+}
+
+function messages(newTurn = false) {
   const empty = !current.messages.length && !current.gates?.length && !current.relayFailure && current !== overview
   $('#view').classList.toggle('empty', empty)
   const hero = $('#empty-hero')
@@ -3440,10 +3954,10 @@ function messages(scrollToBottom = false) {
     .map((m, i) => {
       if (m.user) {
         const meta = m.skill ? `<div class="bubble-meta"><span class="badge info mono">/${esc(m.skill)}</span></div>` : ''
-        return `<div class="bubble">${meta}${esc(m.text)}</div>`
+        return `<div class="bubble" data-block="msg-${i}">${meta}${esc(m.text)}</div>`
       }
       const authorName = people[m.author] || 'Lila'
-      return `<article class="reply">
+      return `<article class="reply" data-block="msg-${i}">
         ${bot(m.author)}
         <div class="author-row">
           <span class="author">${esc(authorName)}</span>
@@ -3456,13 +3970,19 @@ function messages(scrollToBottom = false) {
           ${btn('quote:' + i, ic('CornerUpRight') + '转为话题', '转为独立话题')}
           ${btn('regen:' + i, ic('RotateCw') + '重新生成', '重新生成')}
         </div>
-      </article>`
+      </article>${current.activity?.after === i ? activityHtml(current) : ''}`
     })
     .join('')
 
   if (current.relayFailure) {
     const rf = current.relayFailure
-    html += `<section class="error-card">
+    html += `<section class="activity" data-block="build-error">
+      <div class="trace">
+        ${terminal('build-error-log', 'nsh build apps/desktop', ['Compiling Composer.tsx', 'Timeout: Composer.tsx:88'], 'failed', '30 秒', true)}
+        <div class="trace-links flex">${richText('{{ref:diff:Composer.tsx:Composer.tsx:88}}')}</div>
+      </div>
+    </section>
+    <section class="error-card">
       <div class="err-title flex">${ic('AlertTriangle', 'small')}<span>${esc(people[rf.roleIndex] || '成员')} 执行失败</span></div>
       <div class="err-msg">${esc(rf.message)}</div>
       <div class="flex" style="justify-content:space-between;flex-wrap:wrap">
@@ -3475,23 +3995,13 @@ function messages(scrollToBottom = false) {
     </section>`
   }
 
-  if (current.gates?.length) {
-    const resolved = current.gates.filter((g) => g.status !== 'pending').map(gateCardHtml).join('')
-    const pending = pendingGates(current).map(gateCardHtml).join('')
-    html += `<div class="gate-list">${resolved}${pending ? `<div class="decision-group">${pending}</div>` : ''}</div>`
-  }
-
-  $('#messages').innerHTML = html
+  if (current.gates?.length) html += gatesHtml(current)
+  mounted = current
+  reader(current).deferred?.clear()
+  transcript.innerHTML = html
   input.value = current.draft
   controls()
-  syncHeaderScroll()
-  requestAnimationFrame(() => {
-    const feed = $('#feed')
-    const needsBottom =
-      scrollToBottom || current.running || !!current.relayFailure || pendingGates(current).length > 0 || current.messages.length > 2
-    feed.scrollTop = needsBottom ? feed.scrollHeight : 0
-    syncHeaderScroll()
-  })
+  restorePosition(transcript, newTurn)
 }
 
 /* ========== Composer 控制条（模型归属 Bot 配置，输入区仅保留 @ / 额度 / 权限） ========== */
@@ -3555,6 +4065,7 @@ function controls() {
       : iconBtn('mention', 'AtSign', '点名角色 (@)') + iconBtn('skillMenu', 'Slash', '调用技能 (/)')) +
     noModelCta +
     '<div class="grow"></div>' +
+    contextButton() +
     iconBtn('quota', 'Activity', hasLowQuota() ? '查看额度（部分窗口余量偏低）' : '查看额度', hasLowQuota() ? 'low-quota' : '') +
     btn('access', ic(accessIcon) + esc(current.access) + ic('ChevronsUpDown'), '权限范围', accessCls) +
     sendHtml
@@ -3645,6 +4156,7 @@ function send() {
       }),
     )
   })
+  current.context.used = Math.min(128000, current.context.used + text.length + 320)
   current.draft = ''
   current.targets = []
   current.skill = null
@@ -3663,6 +4175,7 @@ function steer() {
     }),
   )
   current.draft = ''
+  if (current.activity) current.activity.stopped = true
   current.running = false
   current.status = 'active'
   current.relay = null
@@ -4504,7 +5017,7 @@ function search() {
     {
       label: '待处理审批',
       items: allPendingGates().map(({ conv, gate }) => ({
-        act: 'jumpGate:' + convPath(conv),
+        act: 'jumpGate:' + convPath(conv) + ':' + gate.id,
         icon: gate.kind === 'permission_approval' ? 'ShieldAlert' : 'AlertTriangle',
         title: gate.title,
         tail: conv.title,
@@ -4621,51 +5134,43 @@ function applyScene(name) {
   if (prefs.open) prefs.close()
   if (modal.open) modal.close()
 
-  if (name === 'default') {
-    threads[0].running = false
-    threads[0].relayFailure = null
+  if (['default', 'running', 'tests', 'context', 'gate', 'parallel', 'review', 'error'].includes(name) && space !== spaces[0])
+    switchSpace(0)
+  const [architecture, approvals, parallel] = demoThreads
+  if (['default', 'running', 'tests', 'context', 'error'].includes(name)) {
+    const t = architecture
+    t.running = false
+    t.status = 'active'
+    t.relay = t.relayFailure = t.activity = null
+    t.context = { used: name === 'context' ? 116480 : 38400, compacting: false, summary: '' }
+    if (name === 'running' || name === 'tests') startRun(t, name === 'tests')
+    if (name === 'error') {
+      t.status = 'failed'
+      t.relayFailure = { roleIndex: 1, message: '桌面构建超时，工程师等待工作区进程退出已超过 30 秒。', remaining: [2] }
+    }
     panel = ''
-    openThread(threads[0])
-    return
-  }
-  if (name === 'running') {
-    const t = threads[0]
-    t.running = true
-    t.status = 'running'
-    t.relay = { names: ['工程师', '审查员'], index: 0 }
-    t.relayFailure = null
-    panel = ''
+    if (mounted === t) mounted = null
+    reading.delete(t)
     openThread(t)
-    notify('运行态：输入文字可切换为「中途纠偏」')
+    if (name === 'context') popup($('[data-act="context"]'), contextMenu())
     return
   }
   if (name === 'gate') {
-    threads[1].gates.forEach((g) => (g.status = 'pending'))
-    threads[1].status = 'waiting_human'
+    approvals.gates.forEach(g => Object.assign(g, { status: 'pending', comment: '', execution: null }))
+    if (mounted === approvals) mounted = null
+    reading.delete(approvals)
+    approvals.status = 'waiting_human'
     panel = 'review'
     reviewTab = 0
     activeArtifactIndex = 0
     artifactViewMode = 'diff'
-    openThread(threads[1])
+    openThread(approvals)
     return
   }
   if (name === 'parallel') {
     panel = 'review'
     reviewTab = 2
-    openThread(threads[2])
-    return
-  }
-  if (name === 'error') {
-    const t = threads[0]
-    t.running = false
-    t.status = 'failed'
-    t.relayFailure = {
-      roleIndex: 1,
-      message: 'codex app-server 返回超时（30s）：当前工作区测试进程未退出。',
-      remaining: [2],
-    }
-    panel = ''
-    openThread(t)
+    openThread(parallel)
     return
   }
   if (name === 'blank') {
@@ -4681,7 +5186,7 @@ function applyScene(name) {
   if (name === 'review') {
     panel = 'review'
     reviewTab = 1
-    openThread(threads[0])
+    openThread(architecture)
     return
   }
   if (name === 'no-model') {
@@ -4711,7 +5216,9 @@ function syncScrim() {
   const show = mobile.matches && (!app.classList.contains('collapsed') || !!panel)
   app.classList.toggle('has-scrim', show)
 }
-function render(scrollToBottom = false) {
+function render(newTurn = false) {
+  rememberPosition()
+  hidePreview()
   sidebar()
   header()
   sidePanel()
@@ -4719,7 +5226,7 @@ function render(scrollToBottom = false) {
   $('#view').hidden = tab >= 0
   $('#page').hidden = tab < 0
   if (tab >= 0) settings()
-  else messages(scrollToBottom)
+  else messages(newTurn)
 }
 
 function syncHeaderScroll() {
@@ -4772,11 +5279,23 @@ function act(action, anchor) {
     )
 
   switch (a) {
+    case 'latest':
+      feed.scrollTop = feed.scrollHeight
+      showLatest()
+      break
+    case 'context':
+      show(contextMenu())
+      break
+    case 'compact':
+      compactContext(current)
+      break
     case 'scenes':
       show(
         '<div class="title">核心交互演示场景</div>' +
           row('scene:default', 'MessageSquare', '默认对话（架构图 + 代码块）') +
           row('scene:running', 'Activity', '多 Agent 运行中 / Steer') +
+          row('scene:tests', 'Terminal', '测试失败与定位') +
+          row('scene:context', 'ChartPie', '上下文占用与压缩') +
           row('scene:gate', 'AlertTriangle', '待审批 HumanGate + 权限') +
           row('scene:parallel', 'Layers', '并行双模型验收 + 白板') +
           row('scene:error', 'ShieldAlert', '接力失败与重试恢复') +
@@ -4858,6 +5377,7 @@ function act(action, anchor) {
       break
     case 'toggleOverviewCard':
       overviewCollapsed = !overviewCollapsed
+      rememberPosition()
       messages()
       break
     case 'toggleProject':
@@ -4940,8 +5460,13 @@ function act(action, anchor) {
     case 'openRef': {
       const kind = arg,
         target = arg2
-      panel = 'review'
-      if (kind === 'doc') {
+      if (kind === 'commit') {
+        dialog('示例提交 ' + target + ' · 调整窗口分栏与输入区', renderDiffHtml(current.diffFiles), 'wide')
+        break
+      }
+      panel = kind === 'role' ? 'members' : 'review'
+      if (kind === 'role') expandedMember = Number(target)
+      else if (kind === 'doc') {
         if (parts[3] === 'diff') artifactViewMode = 'diff'
         reviewTab = 0
         const idx = (current.artifacts || []).findIndex((x) => x.name === target)
@@ -4954,6 +5479,9 @@ function act(action, anchor) {
       }
       header()
       sidePanel()
+      syncScrim()
+      if (kind === 'diff') locateDiff(target, parts[3])
+      if (kind === 'role') $('#right .member-item.open')?.scrollIntoView({ block: 'nearest' })
       break
     }
     case 'expandArtifact': {
@@ -5016,27 +5544,33 @@ function act(action, anchor) {
       const gateId = arg,
         decision = arg2
       const gate = (current.gates || []).find((g) => g.id === gateId)
-      if (!gate) break
+      if (!gate || gate.status !== 'pending') break
       if (gate.comment) gate.comment = gate.comment.trim()
       gate.status = decision
       if (!pendingGates(current).length) current.status = 'active'
-      render(true)
-      const label = { approved: '已批准', revision_requested: '已退回修改', rejected: '已拒绝' }[decision]
+      const allowed = decision === 'approved' && gate.kind === 'permission_approval'
+      if (allowed) runPermission(current, gate)
+      updateBlock('gates', gatesHtml(current))
+      sidebar()
+      header()
+      sidePanel()
+      const label = { approved: allowed ? '已允许本次' : '已批准', revision_requested: '已退回修改', rejected: '已拒绝' }[decision]
       notify(`${label}：${gate.title}`)
       break
     }
     case 'jumpGate': {
-      const [kind, idx] = action.slice('jumpGate:'.length).split(':')
+      const [kind, idx, id] = action.slice('jumpGate:'.length).split(':')
       if (kind === 'thread') openThread(threads[Number(idx)])
       else if (kind === 'project') openThread(roots[Number(idx)])
+      const card = transcript.querySelector(`[data-gate="${id}"]`)
+      card?.scrollIntoView({ block: 'center' })
+      card?.focus({ preventScroll: true })
       break
     }
     case 'retryRelay':
-      current.relayFailure = null
-      current.running = true
-      current.status = 'running'
-      current.relay = { names: ['工程师', '审查员'], index: 0 }
+      startRun(current)
       render()
+      feed.scrollTop = feed.scrollHeight
       notify('正在重新执行当前成员')
       break
     case 'skipRelay':
@@ -5048,6 +5582,7 @@ function act(action, anchor) {
       render()
       break
     case 'stop':
+      if (current.activity) current.activity.stopped = true
       current.running = false
       current.status = 'active'
       current.relay = null
@@ -5478,6 +6013,11 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.key === 'Escape') {
+    if (!preview.hidden) {
+      e.preventDefault()
+      hidePreview()
+      return
+    }
     if (prefs.open) {
       if (prefSub) {
         e.preventDefault()
@@ -5558,7 +6098,7 @@ for (const scene of location.hash.slice(1).split('/')) {
   else if (scene === 'usage') openPrefs(1)
   else if (scene === 'skills') openPrefs(2)
   else if (scene === 'appearance') openPrefs(3)
-  else if (['running', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'overview', 'review'].includes(scene))
+  else if (['running', 'tests', 'context', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'overview', 'review'].includes(scene))
     applyScene(scene)
   else if (['new', 'members', 'find', 'addProject'].includes(scene)) act(scene)
 }
