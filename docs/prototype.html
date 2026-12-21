@@ -43,11 +43,11 @@
   --toggle-off: #c8cacd;
   --toggle-off-hover: #b8bbbf;
   --handle-active: #0000001f;
-  --gutter: 8px;
+  --gutter: 6px;
   --radius: 10px;
   --side: 238px;
   --right-w: 320px;
-  --pane-shadow: 0 0 0 0.5px #0000001e, 0 2px 10px #0000000e;
+  --pane-shadow: 0 0 0 0.5px #00000024, 0 1px 3px #00000014, 0 4px 12px #00000012;
   --shadow: 0 1px 2px #0000000a, 0 2px 5px #00000005;
   --raised: 0 0 0 0.5px #0002, 0 6px 24px #0002, 0 18px 48px #0001;
   --sans: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
@@ -95,7 +95,7 @@
   --toggle-off: #ffffff28;
   --toggle-off-hover: #ffffff38;
   --handle-active: #ffffff24;
-  --pane-shadow: 0 0 0 0.5px #ffffff1f, 0 2px 10px #0004;
+  --pane-shadow: 0 0 0 0.5px #ffffff33, 0 1px 3px #00000059, 0 4px 12px #0000004d;
   --shadow: 0 1px 2px #00000033, 0 2px 5px #0000001a;
   --raised: 0 0 0 0.5px #ffffff28, 0 12px 38px #00000073;
 }
@@ -554,12 +554,15 @@ aside {
   gap: 2px;
 }
 .resize-handle {
-  width: 8px;
-  margin-inline: -2px;
+  width: var(--gutter);
   cursor: col-resize;
   flex: none;
   position: relative;
   z-index: 6;
+}
+/* 让手柄覆盖主面板右侧的留白，避免额外占宽。 */
+#right-handle {
+  margin-inline-start: calc(-1 * var(--gutter));
 }
 .resize-handle:after {
   content: '';
@@ -582,7 +585,7 @@ aside {
   gap: 8px;
   position: absolute;
   z-index: 8;
-  top: 25px;
+  top: calc(var(--gutter) + 17px);
   left: 16px;
 }
 .traffic button {
@@ -791,6 +794,7 @@ aside .nav {
 
 /* 面板体系 */
 .pane {
+  margin: var(--gutter) var(--gutter) var(--gutter) 0;
   background: var(--background);
   border-radius: var(--radius);
   box-shadow: var(--pane-shadow);
@@ -800,7 +804,6 @@ aside .nav {
   flex-direction: column;
 }
 #main {
-  margin: var(--gutter) var(--gutter) var(--gutter) 0;
   position: relative;
   flex: 1;
 }
@@ -1146,60 +1149,71 @@ aside .nav {
   font-size: 11.5px;
 }
 
-/* 子 Agent / 并行验收卡片 */
-.workers-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
-  width: 100%;
-  min-width: 0;
+/* 子 Agent 与并行验收共用协作时间线。 */
+#messages:has(.responses) {
+  gap: 16px;
 }
-@container (min-width: 540px) {
-  .workers-grid.parallel {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-.worker-card {
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--panel);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-  overflow: hidden;
-}
-.worker-card .wc-head {
-  gap: 8px;
-  min-width: 0;
-}
-.worker-card .wc-head small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.worker-card .bot {
-  width: 24px;
-  height: 24px;
-}
-.worker-card .wc-summary {
+.responses {
   font-size: 13px;
-  line-height: 1.55;
-  color: var(--foreground);
+  line-height: 1.58;
   overflow-wrap: anywhere;
 }
-.worker-card .wc-foot {
-  justify-content: space-between;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+.stream-response {
+  position: relative;
+  padding-left: 34px;
+}
+.stream-response:not(:last-child) {
+  padding-bottom: 13px;
+}
+.stream-response:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 12px;
+  top: 31px;
+  bottom: 1px;
+  width: 1px;
+  background: var(--input);
+}
+.stream-response .bot {
+  position: absolute;
+  left: 0;
+  top: 2px;
+  width: 25px;
+  height: 25px;
+}
+.response-head {
+  flex-wrap: wrap;
+  gap: 0 7px;
+}
+.response-state {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 4px;
+  margin-right: 7px;
+  white-space: nowrap;
+}
+.response-state .i {
+  color: var(--success-fg);
+  stroke-width: 2.3;
+}
+.response-head button {
+  padding: 4px;
+  gap: 3px;
+  color: var(--muted);
   font-size: 12px;
 }
-.worker-card .wc-foot button {
-  min-height: 23px;
-  padding: 2px 7px;
-  font-size: 12px;
+.response-head button:hover {
+  color: var(--foreground);
+}
+.stream-response p {
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+@container (max-width: 400px) {
+  .response-head small {
+    order: 1;
+    width: 100%;
+  }
 }
 
 /* 接力失败恢复卡片 */
@@ -1224,60 +1238,196 @@ aside .nav {
 }
 
 /* 人工审批卡片（HumanGate & PermissionRequest） */
-.gate-card {
+.gate-list {
   margin-left: var(--reply-indent);
-  border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
-  background: color-mix(in srgb, var(--warning-bg) 70%, var(--background));
-  border-radius: 13px;
-  padding: 13px 15px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  container-type: inline-size;
+}
+.decision-group {
+  background: var(--background);
+  border: 1px solid var(--input);
+  border-radius: 14px;
+  padding-inline: 16px;
+}
+.dark .decision-group {
+  background: color-mix(in srgb, var(--background) 97%, white);
+}
+.gate-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-.gate-card.permission {
-  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
-  background: color-mix(in srgb, var(--danger-bg) 55%, var(--background));
-}
-.gate-card .gate-head {
-  justify-content: space-between;
-  gap: 8px;
-}
-.gate-card .gate-title {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-.gate-card .gate-desc {
+  gap: 9px;
+  padding: 15px 0 15px 34px;
   font-size: 13px;
-  color: var(--foreground);
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
-.gate-card .cmd-box {
-  font: 12.5px/1.55 var(--mono);
-  padding: 9px 11px;
-  border-radius: 8px;
-  background: var(--background);
-  border: 1px solid var(--border);
-  overflow-x: auto;
+.gate-card + .gate-card {
+  border-top: 1px solid var(--border);
 }
-.gate-card .gate-comment {
+.gate-icon {
+  position: absolute;
+  left: 0;
+  top: 14px;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.gate-icon .i {
+  width: 15px;
+  height: 15px;
+}
+.gate-head {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.gate-head h3 {
+  font-size: 14.5px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+.gate-state {
+  gap: 6px;
+  margin-left: auto;
+}
+.gate-state .dot {
+  width: 6px;
+  height: 6px;
+}
+.gate-desc {
+  margin-top: 3px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.gate-file {
+  align-self: flex-start;
+  justify-content: flex-start;
+  color: var(--info-fg);
+  padding: 3px 5px;
+  margin: -4px 0 -4px -5px;
+  gap: 5px;
+  font-size: 12.5px;
+}
+.gate-file .truncate {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.gate-file .version {
+  margin-left: 6px;
+}
+.gate-file .truncate::after {
+  content: '·';
+  color: var(--muted);
+  padding-inline-start: 8px;
+}
+.cmd-box {
+  align-self: flex-start;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: 100%;
+  padding: 6px 10px;
+  background: var(--soft);
+  border-radius: 7px;
+  font: 12.5px/20px var(--mono);
+  white-space: pre-wrap;
+}
+.cmd-box::before {
+  content: '$';
+  color: var(--muted);
+}
+.cmd-box span {
+  min-width: 0;
+}
+.gate-comment {
   width: 100%;
   border: 1px solid var(--input);
   background: var(--field);
   border-radius: 8px;
   padding: 7px 10px;
-  font-size: 13px;
 }
-.gate-card .gate-actions {
-  justify-content: flex-end;
-  gap: 6px;
+.gate-footer,
+.gate-actions {
   flex-wrap: wrap;
 }
+.gate-footer {
+  margin-top: 1px;
+  justify-content: space-between;
+}
+.gate-actions {
+  margin-left: auto;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.gate-actions button {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-weight: 500;
+}
+.gate-actions .solid {
+  padding-inline: 14px;
+}
+.gate-actions .revise {
+  background: var(--soft);
+}
+.gate-actions .revise:hover {
+  background: var(--border);
+}
+.gate-actions .decline,
+.gate-annotate {
+  color: var(--muted);
+}
+.gate-actions .decline:hover {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+.gate-annotate {
+  margin-left: -6px;
+  padding-inline: 6px;
+  font-size: 12.5px;
+}
+.gate-risk {
+  gap: 6px;
+  font-size: 12.5px;
+}
+.gate-risk .i {
+  color: var(--warning-fg);
+}
+@container (max-width: 440px) {
+  .decision-group {
+    padding-inline: 12px;
+  }
+  .gate-card {
+    padding-left: 0;
+  }
+  .gate-icon {
+    display: none;
+  }
+  .gate-file {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+}
+@container (max-width: 420px) {
+  .gate-actions button {
+    padding-inline: 8px;
+  }
+}
+@container (max-width: 290px) {
+  .gate-actions {
+    gap: 3px;
+  }
+  .gate-actions button {
+    padding-inline: 6px;
+  }
+}
 .gate-resolved {
-  margin-left: var(--reply-indent);
-  border: 1px solid var(--border);
-  background: var(--panel);
-  border-radius: 10px;
-  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  padding: 5px 0;
   font-size: 12.5px;
   color: var(--muted);
   justify-content: space-between;
@@ -1567,7 +1717,6 @@ input::placeholder {
   width: var(--right-w);
   min-width: 268px;
   max-width: 520px;
-  margin: 8px 8px 8px 0;
   flex: none;
 }
 #right header {
@@ -2216,7 +2365,7 @@ select {
     box-shadow: var(--raised);
   }
   #main {
-    margin-left: 8px;
+    margin-left: var(--gutter);
   }
   #app:not(.collapsed) #main {
     pointer-events: none;
@@ -2276,9 +2425,6 @@ select {
   }
 }
 @media (max-width: 560px) {
-  #messages {
-    --reply-indent: 28px;
-  }
   #menubar .extra,
   .actions .avatars .bot:not(:first-child),
   .actions .review span:first-of-type {
@@ -2819,7 +2965,7 @@ let threads = [
       ask('按照 /dual-model-arch-flow 审查这次桌面端改造方案，并在实施前让我确认 Spec v2。', {
         skill: 'dual-model-arch-flow',
       }),
-      reply('已产出初稿并调度只读审查员交叉校验，整合风险点后更新为 {{ref:doc:spec.md:spec.md v2}}。以下是子任务执行摘要：', 0, {
+      reply('审查员和工程师都已完成评估。我把反馈合并到了 {{ref:doc:spec.md:spec.md v2}}。', 0, {
         modelLabel: 'Gemini 3 Pro · 高',
         trace: {
           running: false,
@@ -2832,21 +2978,20 @@ let threads = [
           ],
         },
         workers: {
-          parallel: true,
           items: [
             {
               role: 2,
               model: 'Claude Sonnet 4.6',
               status: 'completed',
               statusLabel: '已完成',
-              summary: '确认消除全局设置弹窗叠弹窗与深色头像高光问题，建议审阅抽屉支持拖拽调宽。',
+              summary: '设置弹窗重叠和深色头像高光问题已解决。建议支持拖拽调整审阅抽屉宽度。',
             },
             {
               role: 1,
               model: 'GPT-5.4',
               status: 'completed',
               statusLabel: '已完成',
-              summary: '评估 NSH 映射成本低，已定位 Shell.tsx 与 Composer.tsx 两处核心改动点。',
+              summary: '适配 NSH 的改动较小，主要涉及 Shell.tsx 和 Composer.tsx。',
             },
           ],
         },
@@ -2858,8 +3003,8 @@ let threads = [
         {
           id: 'gate-spec-v2',
           kind: 'human_review',
-          title: '确认 Spec v2 后开始实施',
-          summary: '已合并审查员反馈：项目主群聊独立化、输入区增加 / 技能胶囊、审阅抽屉支持白板与 Diff 放大。请审阅版本差异后决定是否进入编码阶段。',
+          title: '按 Spec v2 开始实施',
+          summary: '新版将项目主群聊单独列出，在输入框中展示已选技能，并支持在审阅时放大白板和版本差异。',
           artifact: 'spec.md',
           versionLabel: 'v1 → v2',
           status: 'pending',
@@ -2868,8 +3013,8 @@ let threads = [
         {
           id: 'gate-cmd-1',
           kind: 'permission_approval',
-          title: '请求执行构建与截图测试命令',
-          summary: '工程师申请在工作区执行以下本地命令，用于验证桌面端构建与快照。',
+          title: '运行 macOS 快照测试',
+          summary: '工程师申请在本地工作区验证桌面端构建和界面快照。',
           command: 'nsh test --target macos apps/desktop --update-snapshots',
           risk: '将更新工作区内的 UI 快照文件',
           status: 'pending',
@@ -2883,7 +3028,6 @@ let threads = [
     reply('正在并行执行双模型独立验收，结果实时汇总至 {{ref:doc:acceptance.md:acceptance.md v1}}：', 0, {
       modelLabel: 'GPT-5.4 · 高',
       workers: {
-        parallel: true,
         items: [
           {
             role: 1,
@@ -3085,6 +3229,7 @@ function sidebar() {
 
 /* ========== 顶栏与断连条 ========== */
 function header() {
+  if (panel && app.clientWidth < 1030) app.classList.add('collapsed')
   const proj = projects[current.project]
   const gCount = current !== overview ? pendingGates(current).length : 0
   const activeMembers = proj ? proj.members.filter((id) => roles[id]) : []
@@ -3168,7 +3313,7 @@ function overviewSummaryHtml() {
 }
 
 /* ========== 审批卡片渲染 ========== */
-function gateCardHtml(g, inDrawer = false) {
+function gateCardHtml(g) {
   if (g.status !== 'pending') {
     const labelMap = { approved: '已批准', revision_requested: '已要求修改', rejected: '已拒绝' }
     const clsMap = { approved: 'ok', revision_requested: 'warn', rejected: 'err' }
@@ -3178,31 +3323,43 @@ function gateCardHtml(g, inDrawer = false) {
     </div>`
   }
   const isPerm = g.kind === 'permission_approval'
-  return `<section class="gate-card ${isPerm ? 'permission' : ''}" data-gate="${esc(g.id)}">
-    <div class="gate-head flex">
-      <div class="flex">
-        ${ic(isPerm ? 'ShieldAlert' : 'FileText', 'small')}
-        <span class="gate-title">${esc(g.title)}</span>
+  const approve = isPerm ? '允许本次' : '批准并继续'
+  return `<section class="gate-card" data-gate="${esc(g.id)}">
+    <span class="gate-icon">${ic(isPerm ? 'ShieldAlert' : 'FileText')}</span>
+    <div>
+      <div class="gate-head flex">
+        <h3>${isPerm ? '允许' : ''}${esc(g.title)}？</h3>
+        <small class="gate-state flex"><span class="dot warn"></span>${isPerm ? '待授权' : '待确认'}</small>
       </div>
-      <span class="badge ${isPerm ? 'err' : 'warn'}">${isPerm ? '权限审批' : '人工确认'}</span>
+      <p class="gate-desc">${esc(g.summary)}</p>
     </div>
-    <div class="gate-desc">${esc(g.summary)}</div>
     ${
       isPerm
-        ? `<div class="cmd-box">$ ${esc(g.command)}</div><small class="muted">风险说明：${esc(g.risk)}</small>`
-        : g.artifact && !inDrawer
-          ? `<div class="flex"><button type="button" class="ref-chip" data-act="openRef:doc:${esc(g.artifact)}">${ic('GitCompare', 'xs')}查看 ${esc(g.artifact)} (${esc(g.versionLabel)})</button></div>`
+        ? `<div class="cmd-box flex"><span>${esc(g.command)}</span></div>`
+        : g.artifact
+          ? btn(
+              'openRef:doc:' + g.artifact + ':diff',
+              `<span class="truncate">${esc(g.artifact)}<small class="version">${esc(g.versionLabel)}</small></span>查看差异${ic('ChevronRight', 'small')}`,
+              '查看差异 ' + g.artifact + ' ' + g.versionLabel,
+              'gate-file',
+            )
           : ''
     }
-    ${
-      isPerm
-        ? ''
-        : `<input class="gate-comment" data-gate-comment="${esc(g.id)}" placeholder="可选：补充修订意见或批注…" value="${esc(g.comment || '')}">`
-    }
-    <div class="gate-actions flex">
-      ${btn(`decideGate:${g.id}:rejected`, '拒绝', '拒绝', 'danger-btn')}
-      ${isPerm ? '' : btn(`decideGate:${g.id}:revision_requested`, '要求修改', '要求修改', 'outline')}
-      ${btn(`decideGate:${g.id}:approved`, isPerm ? '允许本次' : '批准并继续', '批准', 'solid')}
+    ${isPerm ? '' : `<input class="gate-comment" id="comment-${esc(g.id)}" data-gate-comment="${esc(g.id)}"
+      aria-label="审批批注" placeholder="写下修改建议或批注…" value="${esc(g.comment)}" ${g.comment ? '' : 'hidden'}>`}
+    <div class="gate-footer flex">
+      ${
+        isPerm
+          ? `<span class="gate-risk flex">${ic('ShieldAlert')}${esc(g.risk)}</span>`
+          : `<button class="gate-annotate" data-act="annotate" aria-controls="comment-${esc(g.id)}" aria-expanded="${!!g.comment}">
+              ${ic('MessageSquare', 'small')}<span>${g.comment ? '收起批注' : '添加批注'}</span>
+            </button>`
+      }
+      <div class="gate-actions flex">
+        ${btn(`decideGate:${g.id}:rejected`, '拒绝', '拒绝', 'decline')}
+        ${isPerm ? '' : btn(`decideGate:${g.id}:revision_requested`, '要求修改', '要求修改', 'revise')}
+        ${btn(`decideGate:${g.id}:approved`, approve, approve, 'solid')}
+      </div>
     </div>
   </section>`
 }
@@ -3241,24 +3398,23 @@ function renderReplyBody(m, msgIdx) {
     </div>`
   }
   if (m.workers) {
-    html += `<div class="workers-grid ${m.workers.parallel ? 'parallel' : ''}">${m.workers.items
+    html += `<div class="responses">${m.workers.items
       .map((w) => {
-        const dotCls = w.status === 'running' ? 'pulse' : w.status === 'failed' ? 'err' : 'ok'
-        return `<div class="worker-card">
-          <div class="wc-head flex">
+        const name = people[w.role] || '成员'
+        const status = w.status === 'completed'
+          ? ic('Check', 'small')
+          : `<span class="dot ${w.status === 'running' ? 'pulse' : 'err'}"></span>`
+        return `<section class="stream-response">
+          <div class="response-head flex">
             ${bot(w.role)}
-            <div class="grow truncate">
-              <strong style="font-size:13px">${esc(people[w.role] || '成员')}</strong>
-              <small class="mono">${esc(w.model)}</small>
-            </div>
-            <span class="badge ${w.status === 'running' ? 'info' : 'ok'}"><span class="dot ${dotCls}"></span>${esc(w.statusLabel)}</span>
+            <strong>${esc(name)}</strong>
+            <small>${esc(w.model)}</small>
+            <span class="grow"></span>
+            <span class="response-state flex">${status}${esc(w.statusLabel)}</span>
+            ${btn('intervene:' + w.role, ic('AtSign', 'small') + ' 插话', '向' + name + '插话 / 接管')}
           </div>
-          <div class="wc-summary">${esc(w.summary)}</div>
-          <div class="wc-foot flex">
-            <span class="muted">${w.status === 'running' ? '实时流式输出中…' : '独立子会话'}</span>
-            ${btn('intervene:' + w.role, '插话 / 接管', '向 ' + (people[w.role] || '成员') + ' 插话')}
-          </div>
-        </div>`
+          <p>${esc(w.summary)}</p>
+        </section>`
       })
       .join('')}</div>`
   }
@@ -3320,7 +3476,9 @@ function messages(scrollToBottom = false) {
   }
 
   if (current.gates?.length) {
-    html += current.gates.map((g) => gateCardHtml(g, false)).join('')
+    const resolved = current.gates.filter((g) => g.status !== 'pending').map(gateCardHtml).join('')
+    const pending = pendingGates(current).map(gateCardHtml).join('')
+    html += `<div class="gate-list">${resolved}${pending ? `<div class="decision-group">${pending}</div>` : ''}</div>`
   }
 
   $('#messages').innerHTML = html
@@ -4586,7 +4744,6 @@ function togglePane(name) {
     render()
   }
   panel = panel === name ? '' : name
-  if (panel && app.clientWidth < 1030) app.classList.add('collapsed')
   header()
   sidePanel()
   syncScrim()
@@ -4785,6 +4942,7 @@ function act(action, anchor) {
         target = arg2
       panel = 'review'
       if (kind === 'doc') {
+        if (parts[3] === 'diff') artifactViewMode = 'diff'
         reviewTab = 0
         const idx = (current.artifacts || []).findIndex((x) => x.name === target)
         if (idx >= 0) activeArtifactIndex = idx
@@ -4846,16 +5004,23 @@ function act(action, anchor) {
       input.focus()
       notify('已锁定 @' + people[n] + '，可直接输入插话指令')
       break
+    case 'annotate': {
+      const field = document.getElementById(anchor.getAttribute('aria-controls'))
+      field.hidden = !field.hidden
+      anchor.setAttribute('aria-expanded', String(!field.hidden))
+      anchor.querySelector('span').textContent = field.hidden ? (field.value ? '编辑批注' : '添加批注') : '收起批注'
+      if (!field.hidden) field.focus()
+      break
+    }
     case 'decideGate': {
       const gateId = arg,
         decision = arg2
       const gate = (current.gates || []).find((g) => g.id === gateId)
       if (!gate) break
-      const commentInput = document.querySelector(`[data-gate-comment="${gateId}"]`)
-      if (commentInput) gate.comment = commentInput.value.trim()
+      if (gate.comment) gate.comment = gate.comment.trim()
       gate.status = decision
       if (!pendingGates(current).length) current.status = 'active'
-      render()
+      render(true)
       const label = { approved: '已批准', revision_requested: '已退回修改', rejected: '已拒绝' }[decision]
       notify(`${label}：${gate.title}`)
       break
@@ -5339,6 +5504,12 @@ document.addEventListener('keydown', (e) => {
   }
 })
 
+$('#messages').addEventListener('input', (e) => {
+  const id = e.target.dataset.gateComment
+  if (!id) return
+  const gate = current.gates.find((g) => g.id === id)
+  if (gate) gate.comment = e.target.value
+})
 input.addEventListener('input', () => {
   changeDraft()
   if (current === overview) return
