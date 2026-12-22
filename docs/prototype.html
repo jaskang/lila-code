@@ -1107,6 +1107,15 @@ aside .nav {
 }
 
 /* 同一条执行记录可容纳说明、子步骤或原始输出。 */
+.trace, .trace-body > details, .trace-body > .trace-row {
+  --marker-size: 17px;
+  --marker-gap: 7px;
+}
+/* 与成员共用一列的执行记录，图标和连线都以头像中心为准。 */
+.activity > .trace, .body:has(> .responses) > .trace, .responses {
+  --marker-size: 25px;
+  --marker-gap: 9px;
+}
 .trace, .trace-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1135,8 +1144,13 @@ aside .nav {
 .trace summary:hover, .trace details[open] > summary {
   color: var(--foreground);
 }
-.trace summary .i, .trace-row .i {
-  margin-block: 2px;
+.trace-marker {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--marker-size);
+  height: 20px;
+  margin-right: calc(var(--marker-gap) - 8px);
 }
 .trace .trace-meta {
   color: var(--muted);
@@ -1151,8 +1165,9 @@ aside .nav {
   transform: rotate(90deg);
 }
 .trace-body {
-  margin: 8px 0 2px 7px;
-  padding-left: 16px;
+  --line-offset: calc((var(--marker-size) - 1px) / 2);
+  margin: 8px 0 2px var(--line-offset);
+  padding-left: calc(var(--line-offset) + var(--marker-gap));
   border-left: 1px solid var(--line-soft);
   font-size: 13px;
 }
@@ -1171,7 +1186,6 @@ aside .nav {
 }
 .trace .pending {color: var(--muted)}
 .trace .running > summary, .trace .running.trace-row {color: var(--foreground)}
-.trace .dot {margin: 6px 4px 0 5px}
 .trace .trace-row .dot {animation: none}
 .trace-links {
   flex-wrap: wrap;
@@ -1183,7 +1197,6 @@ aside .nav {
 .trace-links button:hover {color: var(--foreground)}
 .trace-links .ref-chip {color: var(--info-fg)}
 .trace-body .trace {font-size: 13px}
-.trace-body .trace-body {padding-left: 11px}
 .trace-file {
   width: 100%;
   text-align: left;
@@ -1261,8 +1274,7 @@ aside .nav {
   .tools button {padding-inline: 4px}
   #relay-strip {flex-wrap: wrap; gap: 3px}
   #relay-strip small {display: none}
-  .trace-body {padding-left: 10px}
-  .trace-body .trace-body {padding-left: 7px; margin-left: 3px}
+  .trace-body > details, .trace-body > .trace-row {--marker-gap: 3px}
 }
 @container (max-width: 340px) {
   .tools {flex-wrap: wrap}
@@ -1281,7 +1293,7 @@ aside .nav {
 }
 .stream-response {
   position: relative;
-  padding-left: 34px;
+  padding-left: calc(var(--marker-size) + var(--marker-gap));
 }
 .stream-response:not(:last-child) {
   padding-bottom: 13px;
@@ -1289,8 +1301,8 @@ aside .nav {
 .stream-response:not(:last-child)::before {
   content: '';
   position: absolute;
-  left: 12px;
-  top: 31px;
+  left: calc((var(--marker-size) - 1px) / 2);
+  top: calc(var(--marker-size) + 6px);
   bottom: 1px;
   width: 1px;
   background: var(--input);
@@ -1299,8 +1311,8 @@ aside .nav {
   position: absolute;
   left: 0;
   top: 2px;
-  width: 25px;
-  height: 25px;
+  width: var(--marker-size);
+  height: var(--marker-size);
 }
 .response-head {
   flex-wrap: wrap;
@@ -3443,7 +3455,7 @@ function overviewSummaryHtml() {
 function traceRow(id, label, body = '', { icon = 'Check', state = 'done', meta = '', open = false } = {}) {
   const stateIcon = { failed: 'AlertTriangle', pending: 'Clock', stopped: 'Square' }
   const marker = state === 'running' ? '<span class="dot pulse"></span>' : ic(stateIcon[state] || icon)
-  const head = `${marker}<span>${esc(label)}</span>${meta ? `<span class="trace-meta">${esc(meta)}</span>` : ''}`
+  const head = `<span class="trace-marker">${marker}</span><span>${esc(label)}</span>${meta ? `<span class="trace-meta">${esc(meta)}</span>` : ''}`
   if (!body) return `<div class="trace-row ${state}">${head}</div>`
   return `<details class="${state}" data-fold="${esc(id)}" ${open ? 'open' : ''}>
     <summary>${head}${ic('ChevronRight', 'xs chev')}</summary>
