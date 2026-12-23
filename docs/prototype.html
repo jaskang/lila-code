@@ -700,13 +700,18 @@ aside .nav {
   font-weight: 500;
   opacity: 0.76;
 }
-.project {
+:is(.project, .topic-row) {
+  position: relative;
   display: flex;
   align-items: center;
   border-radius: var(--radius);
-  margin: 2px 0 4px;
-  padding-left: 4px;
   transition: background-color var(--t-fast) var(--ease);
+}
+.project {
+  margin: 2px 0 4px;
+}
+.project:not(:has(+ .topics)) {
+  margin-bottom: 8px;
 }
 .project:not(.selected):hover,
 .topic-row:not(.selected):hover {
@@ -720,47 +725,41 @@ aside .nav {
 .topic-row > .nav:focus-visible {
   outline: none;
 }
-.project .nav:hover,
-.topic-row .nav:hover {
+/* 项目行即主群聊，选中和悬停底色只画在整行。 */
+.project .nav,
+.topic-row .nav {
+  flex: 1;
+  min-width: 0;
   background: none;
-}
-.project .folder-toggle {
-  padding: 6px;
-  border-radius: 6px;
-  color: var(--sidebar-ink);
-}
-.project .folder-toggle:not(:hover) {
-  background: none;
-}
-.folder-toggle .i {
-  opacity: 0.85;
 }
 .project .nav {
   font-weight: 500;
-  flex: 1;
-  min-width: 0;
-  padding-left: 6px;
-  padding-right: 4px;
-  gap: 8px;
 }
-.project .hover-act,
-.topic-row .hover-act {
+.project .topic-status {
+  width: 16px;
+  height: 16px;
+}
+/* 隐藏时不占标题宽度，仍可用 Tab 进入操作按钮。 */
+aside .hover-act {
+  position: absolute;
+  right: 0;
+  pointer-events: none;
   opacity: 0;
+  transition: none;
   min-width: 24px;
   min-height: 24px;
   padding: 3px;
   margin-right: 2px;
   color: var(--muted);
 }
-.project:hover .hover-act,
-.project:focus-within .hover-act,
-.topic-row:hover .hover-act,
-.topic-row:focus-within .hover-act {
-  opacity: 1;
+.project .hover-act:not(:last-child) {
+  right: 26px;
 }
-.topic-row.primary-row .nav {
-  font-weight: 500;
-  opacity: 0.94;
+:is(.project, .topic-row):is(:hover, :has(:focus-visible, .hover-act[aria-expanded="true"])) .hover-act {
+  position: static;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
 }
 .pin-mark {
   color: var(--muted);
@@ -795,16 +794,8 @@ aside .nav {
   width: 1px;
   background: var(--input);
 }
-.topic-row {
-  display: flex;
-  align-items: center;
-  border-radius: var(--radius);
-  transition: background-color var(--t-fast) var(--ease);
-}
 .topic-row .nav {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 6px 4px 8px;
+  padding: 4px 10px 4px 8px;
   min-height: 30px;
   gap: 8px;
   font-size: 13px;
@@ -824,10 +815,46 @@ aside .nav {
   flex: none;
 }
 .nav-end {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   border-top: 1px solid var(--border);
   margin-top: 6px;
   padding-top: 7px;
 }
+.nav-end button {
+  height: 34px;
+  padding: 0 8px;
+}
+.nav-end .icon {
+  width: 34px;
+  margin-left: auto;
+}
+.nav-end .icon .i {
+  width: 18px;
+  height: 18px;
+  opacity: .85;
+}
+.quota-button {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.quota-button > * {pointer-events: none}
+.quota-button .low {color: var(--warning-fg)}
+#ref-preview.quota-tip {
+  padding: 10px 13px;
+  background: #1a1d20;
+  color: white;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.quota-tip table {border-spacing: 0}
+.quota-tip :is(th, td) {padding: 3px 0 3px 16px; text-align: right; font-weight: 500}
+.quota-tip th {font-size: 11.5px; color: #bfc1c4}
+.quota-tip tr > :first-child {text-align: left; padding-left: 0}
+.quota-tip .low {color: #ffb95c}
 
 /* 面板体系 */
 .pane {
@@ -1002,12 +1029,22 @@ aside .nav {
   width: 32px;
   height: 16px;
   min-height: 0;
-  padding: 0 6px;
+  padding: 0;
+  background: transparent;
 }
 @media (pointer: coarse) {
   #turn-nav button {height: 24px}
 }
-#turn-nav button::before {
+/* 按钮保留完整点击区，底色随刻度伸缩。 */
+#turn-nav span {
+  display: flex;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: background-color var(--t-fast) var(--ease);
+}
+#turn-nav span::before {
   content: '';
   width: 10px;
   height: 2px;
@@ -1016,9 +1053,11 @@ aside .nav {
   opacity: .28;
   transition: width var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
 }
-#turn-nav button:focus-visible {outline: none; background: var(--fill-active)}
-#turn-nav button:is(:hover, :focus-visible)::before {width: 15px; opacity: .65}
-#turn-nav button[aria-current]::before {width: 20px; opacity: .95}
+#turn-nav button:hover span {background: var(--hover)}
+#turn-nav button:focus-visible {outline: none}
+#turn-nav button:focus-visible span {background: var(--fill-active)}
+#turn-nav button:is(:hover, :focus-visible) span::before {width: 15px; opacity: .65}
+#turn-nav button[aria-current] span::before {width: 20px; opacity: .95}
 #ref-preview.turn-tip {
   padding: 8px 12px;
   max-width: min(300px, 76vw);
@@ -1028,9 +1067,11 @@ aside .nav {
 #ref-preview.turn-tip small {margin: 0 0 2px}
 .turn-tip div {display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden}
 @container (max-width: 780px) {
-  #turn-nav button {width: 24px; min-width: 0; padding: 0 4px}
-  #turn-nav button::before {width: 7px}
-  #turn-nav button[aria-current]::before {width: 16px}
+  #turn-nav button {width: 24px; min-width: 0}
+  #turn-nav span {padding-inline: 4px}
+  #turn-nav span::before {width: 7px}
+  #turn-nav button:is(:hover, :focus-visible) span::before {width: 12px}
+  #turn-nav button[aria-current] span::before {width: 16px}
   #turn-nav:not([hidden]) + #feed #messages {padding-left: 30px}
 }
 .column {
@@ -1046,47 +1087,6 @@ aside .nav {
   padding-block: 22px 16px;
   line-height: 1.7;
   font-size: 14px;
-}
-
-/* 空间概览顶部可折叠状态区 */
-.overview-card {
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  background: var(--panel);
-  padding: 12px 14px;
-}
-.overview-card .ov-head {
-  justify-content: space-between;
-  gap: 8px;
-}
-.overview-card .ov-head h2 {
-  font-size: 14px;
-}
-.overview-alert {
-  margin-top: 10px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--warning-bg);
-  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
-  color: var(--warning-fg);
-  font-size: 13px;
-  justify-content: space-between;
-  gap: 10px;
-}
-.overview-projects {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.overview-projects .row {
-  padding: 7px 9px;
-  background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-}
-.overview-projects .row:hover {
-  background: var(--soft);
 }
 
 /* 对话气泡与 Agent 回复 */
@@ -1365,6 +1365,10 @@ aside .nav {
 .tools .context-high {color: var(--warning-fg)}
 .context-summary {display: grid; gap: 7px; padding: 8px; max-width: 280px; font-size: 13px}
 .context-summary progress {width: 100%; height: 6px; accent-color: var(--selection)}
+.context-actions {display: flex; gap: 6px}
+.context-actions button {flex: 1}
+.context-divider {display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 4px 0}
+.context-divider:before, .context-divider:after {content: ''; flex: 1; height: 1px; background: var(--border)}
 @container (max-width: 480px) {
   .tools button {padding-inline: 4px}
   #relay-strip {flex-wrap: wrap; gap: 3px}
@@ -1444,7 +1448,7 @@ aside .nav {
   }
 }
 
-/* 接力失败恢复卡片 */
+/* 执行失败恢复卡片 */
 .error-card {
   margin-left: var(--reply-indent);
   border: 1px solid var(--input);
@@ -2112,15 +2116,6 @@ input::placeholder {
   color: var(--muted);
   font-size: 11.5px;
 }
-.tools .low-quota-chip {
-  color: var(--warning-fg);
-  background: var(--warning-bg);
-  font-size: 12px;
-  padding: 3px 8px;
-}
-.tools .low-quota-chip:hover {
-  background: color-mix(in srgb, var(--warning) 24%, transparent);
-}
 .tools #send {
   width: 30px;
   height: 30px;
@@ -2160,7 +2155,16 @@ input::placeholder {
   color: var(--muted);
   margin-top: 4px;
 }
+.empty-actions {
+  justify-content: center;
+  margin-top: 16px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 #view.empty #feed-area {
+  display: none;
+}
+#view.no-project :is(#composer, #prompts, #relay-strip, #queue-list, #archive-banner, #latest) {
   display: none;
 }
 #view.empty {
@@ -2170,7 +2174,7 @@ input::placeholder {
   transform: translateY(-6px);
 }
 
-/* 右侧抽屉（审阅 & 空间角色） */
+/* 右侧抽屉（审阅 & 角色） */
 #right[data-panel="members"] {
   background: var(--panel);
 }
@@ -2194,6 +2198,7 @@ input::placeholder {
 }
 #right .drawer-foot {
   flex: none;
+  container-type: inline-size;
   padding: 10px 12px;
   border-top: 1px solid var(--border);
   background: var(--background);
@@ -2724,6 +2729,13 @@ select {
   flex-direction: column;
   gap: 10px;
 }
+#menu .quota-card {
+  margin: 0;
+  border: 0;
+  padding: 9px;
+  min-width: min(260px, 90vw);
+  font-size: 13px;
+}
 .quota-bucket {
   display: flex;
   flex-direction: column;
@@ -3110,7 +3122,7 @@ select {
 
 /* 抽屉标题与操作区固定，中间列表和详情独立滚动。 */
 .review-tools, .offline-note {display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12.5px}
-.review-tools button, .drawer-foot button {padding:4px 7px;font-size:12px}
+.review-tools button, .version-hint button {padding:4px 7px;font-size:12px}
 .review-tools select {padding:4px 5px;font-size:12px}
 .review-tools .segment {gap:2px}
 .review-tools .segment button {min-height:23px;padding:2px 8px}
@@ -3119,10 +3131,12 @@ select {
 #right .drawer-foot {max-height:46%;overflow:auto}
 .drawer-foot > * {flex:none}
 .drawer-foot strong {overflow-wrap:anywhere;font-weight:550}
-.command-review {padding:8px 2px;font-size:13px;overflow-wrap:anywhere}
-.command-review > .i {color:var(--warning-fg)}
-.command-review h3, .doc-preview h3 {font-size:14px;margin:0}
-.command-review pre {white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:10px;border-radius:8px}
+.command-review {display:grid;gap:12px;padding-top:4px;font-size:13px;overflow-wrap:anywhere}
+.command-review .gate-head {display:grid;grid-template-columns:auto minmax(0,1fr);row-gap:3px}
+.command-review small {grid-column:2}
+.command-review pre {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:10px;border-radius:8px}
+.command-review p {text-wrap:balance}
+.doc-preview h3 {font-size:14px;margin:0}
 .doc-preview p {margin:0;white-space:pre-wrap}
 .art-body {overflow-wrap:anywhere;min-width:0}
 .art-body .diff-line {white-space:pre-wrap;overflow-wrap:anywhere}
@@ -3268,7 +3282,6 @@ select {
         <div id="empty-hero" class="empty-hero" hidden></div>
         <div id="relay-strip" class="flex" hidden></div>
         <div id="queue-list" class="scroll"></div>
-        <div id="archive-banner" class="review-tools" hidden></div>
         <div id="composer">
           <button type="button" class="icon expand-editor" data-act="expandEditor"></button>
           <div id="draft-context"></div>
@@ -3298,6 +3311,29 @@ select {
 
 <!-- Lucide / Feather 矢量图标集 -->
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+<!-- Codex & Antigravity icons from @lobehub/icons-static-svg 1.107.0
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<symbol id="i-Codex" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" stroke="none"><path clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"></path></symbol>
+<symbol id="i-Antigravity" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"></path></symbol>
 <symbol id="i-Minimize2" viewBox="0 0 24 24"><path d="M8 3v5H3m13 13v-5h5M8 8 3 3m13 13 5 5"/></symbol>
 <symbol id="i-WrapText" viewBox="0 0 24 24"><path d="M3 6h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 18h4"/></symbol>
 <symbol id="i-Wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol>
@@ -3478,38 +3514,25 @@ dock()
 
 /* ========== 全局状态与示例数据（与 apps/desktop 领域模型对齐） ========== */
 const prefSections = [
-  ['Layers', '通用', spaceGeneralPage, 'space'],
-  ['Users', '空间角色', spaceRolesPage, 'space'],
-  ['Folder', '项目与归档', spaceProjectsPage, 'space'],
-  ['Cpu', '模型与本地 Agent', modelsAgentsPage, 'global'],
-  ['ChartPie', '用量与额度', usagePage, 'global'],
-  ['Blocks', '技能与编排', skillPage, 'global'],
-  ['Sun', '外观与通用', appearancePage, 'global'],
+  ['Cpu', '模型与本地 Agent', modelsAgentsPage],
+  ['Users', '角色', rolesPage],
+  ['Folder', '项目与归档', projectsPage],
+  ['ChartPie', '用量与额度', usagePage],
+  ['Blocks', '技能与编排', skillPage],
+  ['Sun', '外观与通用', appearancePage],
 ]
 
 const globalDefaults = { model: 0, effort: '高', fast: false }
-const models = ['GPT-5.4', 'Gemini 3 Pro', 'Claude Sonnet 4.6', 'deepseek-r1']
+let defaultAccess = '可写'
+const models = ['GPT-5.4', 'Gemini 3 Pro', 'Claude Sonnet 4.6']
 const capabilities = [
   { source: 'Codex', efforts: ['低', '中', '高', '极高'], fast: true },
   { source: 'Antigravity', efforts: ['低', '高'] },
   { source: 'Antigravity', efforts: ['低', '中', '高'] },
-  { source: 'OpenRouter 示例', provider: 0, efforts: [] },
 ]
 const agents = [
   { name: 'Codex', path: '/opt/homebrew/bin/codex', version: '0.174.0', available: true },
   { name: 'Antigravity', path: '/usr/local/bin/agy', version: '1.5.25', available: true },
-]
-const providers = [
-  {
-    id: 100,
-    modelId: 3,
-    type: 'OpenAI 兼容',
-    name: 'OpenRouter 示例',
-    url: 'https://openrouter.ai/api/v1',
-    model: 'deepseek-r1',
-    tested: '142 ms · 12 个模型',
-    enabled: false,
-  },
 ]
 const skills = [
   {
@@ -3559,15 +3582,13 @@ const quotaData = [
   },
 ]
 
-let prefIndex = 3,
-  prefSub = null, // { type: 'agent' | 'provider' | 'skill' | 'role', id?: number }
+let prefIndex = 0,
+  prefSub = null, // { type: 'agent' | 'role', id?: number }
   period = 0,
   lastRefresh = new Date().toLocaleTimeString('zh-CN',{hour12:false}),
   detected = '刚刚',
   coreOffline = false,
   simulateNoModel = false
-
-let space = { name: '工作空间', access: '可写', defaults: null }
 
 const makeArtifact = (name,versions) => ({
   name, versions, version:versions.length, ...versions.at(-1),
@@ -3629,20 +3650,19 @@ const conversation = (project, title = '', messages = [], extra = {}) => ({
   attachments: [],
   queue: [],
   context: { used: messages.length ? 38400 : 3200, compacting: false, summary: '' },
-  targets: [],
+  target: null,
   skill: null,
-  access: space.access,
+  access: defaultAccess,
   status: 'active', // active | running | waiting_human | failed
   running: false,
-  relay: null, // { names, index }
-  relayFailure: null, // { roleIndex, message, remaining }
+  failure: null, // { roleIndex, message }
   gates: [],
   artifacts: [],
   diffFiles: projects[project]?.diffFiles || [],
   openDiffs: new Set(),
   topicPaths: [],
   taskSummary: { goal: '', decisions: [], openQuestions: [] },
-  ...(space.defaults || globalDefaults),
+  ...globalDefaults,
   ...extra,
 })
 
@@ -3662,18 +3682,14 @@ let projects = [
     repoFiles: ['DESIGN.md', 'README.md', 'apps/desktop/src/settings.ts', 'crates/lila-core/src/server.rs', 'crates/lila-core/src/mcp.rs'],
     repo: '~/codes/lila-code',
     branch: 'main',
-    managed: false,
-    expanded: true,
   },
   {
     name: '个人网站',
     repoFiles: ['src/pages/index.tsx', 'src/components/ProjectCard.tsx'],
     repo: '~/codes/personal-site',
     branch: 'feat/home',
-    managed: false,
-    expanded: false,
   },
-  { name: '设计笔记', repoFiles: [], repo: '', branch: '', managed: true, expanded: false },
+  { name: '设计笔记', repoFiles: [], repo: '~/Library/Application Support/lila-code/projects/design-notes', branch: '' },
 ]
 
 function ask(...parts) {
@@ -3710,7 +3726,7 @@ function composerSnapshot(dark) {
 // 同一个话题展示从理解代码到测试、验收和下一轮方案审批的完整过程。
 const demoThread = conversation(0, '项目架构与界面精修', [
   ask('帮我梳理项目架构，并针对桌面端核心模块给出代码结构说明。'),
-  reply('项目分为三层：桌面端负责交互与审阅，本地服务管理任务、文档与审批，再把执行请求调度给本机 `agy`、`codex` 或 API 服务商。', 0, {
+  reply('项目分为三层：桌面端负责交互与审阅，本地服务管理任务、文档与审批，再把执行请求调度给本机 `agy` 或 `codex`。', 0, {
     modelLabel: 'GPT-5.4 · 高',
     figure: true,
     trace: {
@@ -3821,7 +3837,7 @@ const demoThread = conversation(0, '项目架构与界面精修', [
     decisions: [
       '点击项目行展开或收起，项目内固定主群聊与独立话题分开',
       '发送前显示响应者与模型，执行中支持立即补充或稍后发送',
-      '空间与全局设置合并在同一窗口，配置表单在窗内推入',
+      '统一设置窗口平铺 6 项核心设置，配置表单在窗内推入',
     ],
     openQuestions: ['移动端远程审批是否沿用桌面端的简短文案？'],
   },
@@ -3877,7 +3893,7 @@ let roots = projects.map((p, i) =>
     i === 0
       ? [
           reply(
-            '这里是 Lila Code 的项目主群聊，适合沉淀长期架构决策与跨话题协作。需要聚焦单个具体任务时，可按 `⌘N` 或点击右上角 `+` 创建独立话题。',
+            '这里是 Lila Code 的主群聊，日常问答、架构讨论与小改动可以直接在这里进行。需要并行推进或隔离上下文时，再从回复「转为话题」或新建子话题。',
             0,
             { modelLabel: 'GPT-5.4 · 高' },
           ),
@@ -3886,15 +3902,12 @@ let roots = projects.map((p, i) =>
     { isPrimary: true },
   ),
 )
-let overview = conversation(-1, '空间概览', [])
-
 let current = threads[0],
   panel = '',
   tab = -1,
   activeArtifactIndex = 0,
   artifactViewMode = 'diff', // preview | diff
   expandedMember = -1,
-  overviewCollapsed = false,
   theme = 'light',
   popupAnchor = null,
   noticeTimer = null
@@ -3902,26 +3915,27 @@ let current = threads[0],
 const mobile = matchMedia('(max-width:780px)'),
   systemDark = matchMedia('(prefers-color-scheme:dark)')
 
-const isPrimaryChat = (c) => roots.includes(c)
-const pendingGates = (c) => (c.gates || []).filter((g) => g.status === 'pending')
+const isPrimaryChat = (c) => !!c && roots.includes(c)
+const pendingGates = (c) => (c?.gates || []).filter((g) => g.status === 'pending')
 const idleStatus = (t) => pendingGates(t).length ? 'waiting_human' : 'active'
 const allPendingGates = () =>
   [...roots, ...threads].flatMap((c) =>
     pendingGates(c).map((g) => ({ conv: c, gate: g })),
   )
+const failedTopics = () =>
+  [...roots, ...threads].filter((t) => !t.archived && (t.failure || t.status === 'failed'))
 const hasAvailableModels = () =>
-  !simulateNoModel && (agents.some((a) => a.available) || providers.some((p) => p && p.enabled))
-const hasLowQuota = () => quotaData.some((q) => q.buckets.some((b) => b.pct < 20))
+  !simulateNoModel && agents.some((a) => a.available)
 
 const convTitle = () =>
-  current === overview
-    ? '空间概览'
+  !current
+    ? 'Lila Code'
     : isPrimaryChat(current)
       ? projects[current.project]?.name || '项目主群聊'
       : current.title || '新话题'
 
 const convPath = (t) =>
-  t === overview ? 'overview' : roots.includes(t) ? 'project:' + t.project : 'thread:' + threads.indexOf(t)
+  roots.includes(t) ? 'project:' + t.project : 'thread:' + threads.indexOf(t)
 
 /* ========== 架构图 SVG ========== */
 function diagram(expanded = false) {
@@ -3963,31 +3977,35 @@ function richText(str) {
 
 /* ========== 左侧栏 ========== */
 
-const spaceRoleIds = () => roles.flatMap((role, i) => role ? [i] : [])
-const spacePending = s => [...s.roots, ...s.threads].reduce((sum, t) => sum + pendingGates(t).length, 0)
-const projectPending = i => allPendingGates().filter(({conv}) => conv.project === i).length
+const roleIds = () => roles.flatMap((role, i) => role ? [i] : [])
 function topicStatus(t) {
   return [pendingGates(t).length ? pendingGates(t).length + ' 待确认' : '',
-    t.relayFailure || t.status === 'failed' ? '失败' : '', t.running ? '执行中' : '',
+    t.failure || t.status === 'failed' ? '失败' : '', t.running ? '执行中' : '',
     t.queue.length ? t.queue.length + ' 排队' : '', hasDraft(t) ? '草稿' : ''].filter(Boolean)
 }
 function showPending() {
   const list = allPendingGates()
-  dialog('待处理 · ' + space.name, projects.map((p,i) => {
+  const failed = failedTopics()
+  dialog('待处理', projects.map((p,i) => {
     const items = list.filter(({conv}) => conv.project === i)
-    return items.length ? `<h3>${esc(p.name)}</h3>` + items.map(({conv,gate}) =>
-      btn('jumpGate:' + convPath(conv) + ':' + gate.id,
-        ic(gate.command ? 'ShieldAlert' : 'FileText') +
-        `<span class="grow">${esc(gate.title)}<small>${esc(conv.title)}${conv.archived ? ' · 已归档' : ''}</small></span>
-        <span class="badge">${gate.command ? '命令授权' : '文档确认'}</span>`, gate.title,'row task-row')).join('') : ''
-  }).join('') || '<p class="muted">没有待处理的请求</p>')
+    const errs = failed.filter(t => t.project === i)
+    if (!items.length && !errs.length) return ''
+    return `<h3>${esc(p.name)}</h3>` +
+      items.map(({conv,gate}) =>
+        btn('jumpGate:' + convPath(conv) + ':' + gate.id,
+          ic(gate.command ? 'ShieldAlert' : 'FileText') +
+          `<span class="grow">${esc(gate.title)}<small>${esc(conv.title)}</small></span>
+          <span class="badge warn">${gate.command ? '命令授权' : '文档确认'}</span>`, gate.title,'row task-row')).join('') +
+      errs.map(t =>
+        btn('jumpFail:' + convPath(t),
+          ic('AlertTriangle') +
+          `<span class="grow">${esc(t.failure?.message || '执行失败')}<small>${esc(t.title)}</small></span>
+          <span class="badge err">执行失败</span>`, t.title,'row task-row')).join('')
+  }).join('') || '<p class="muted">没有待处理的请求或异常</p>')
 }
-function archiveTopic(t, confirmed = false) {
-  const status = topicStatus(t)
-  if (!confirmed && (pendingGates(t).length || t.running || t.queue.length)) {
-    return formDialog('归档「' + t.title + '」？',
-      `<p>${esc(status.join(' · '))}</p><p>归档不会停止任务或清空队列。审批仍会列在空间待处理中。</p>`,
-      () => { archiveTopic(t, true) }, '归档')
+function archiveTopic(t) {
+  if (pendingGates(t).length || t.running || t.queue.length) {
+    return notify('请先停止任务或处理待办后再归档')
   }
   t.archived = true
   t.archiveDate = new Date().toLocaleDateString('zh-CN')
@@ -4003,15 +4021,8 @@ function archiveTopic(t, confirmed = false) {
   }
   $('#notice').append(undo)
 }
-function archivePreview(t, index) {
-  dialog(t.title, `<small>${esc(projects[t.project].name)} · 归档于 ${esc(t.archiveDate)} · 只读</small>
-    <div class="archive-content scroll">${t.messages.map((m,i) =>
-      `<article id="arch-${i}"><small>${m.user ? '我' : esc(people[m.author] || 'Lila')}</small><p>${esc(messageText(m))}</p></article>`).join('') || '暂无消息'}</div>` +
-    btn('recover:' + threads.indexOf(t),'恢复并打开','恢复并打开','solid'))
-  modal.querySelector('#arch-' + index)?.scrollIntoView({block:'center'})
-}
 function locateMessage(t, index) {
-  if (t.archived) return archivePreview(t,index)
+  if (t.archived) return
   panel = ''
   openThread(t)
   const target = transcript.querySelector(`[data-block="msg-${index}"]`)
@@ -4028,41 +4039,52 @@ $('aside').addEventListener('keydown', e => {
   if (dir) return items[items.indexOf(b) + dir]?.focus()
   const proj = b.closest('.project') || b.closest('.topics')?.previousElementSibling
   if (!proj) return
-  const toggle = proj.querySelector('.nav')
-  const open = e.key === 'ArrowRight'
-  const name = toggle.dataset.act
-  if (b.closest('.topics')) {
-    if (!open) toggle.focus()
-  } else if (open !== (toggle.getAttribute('aria-expanded') === 'true')) {
-    toggle.click()
-    $('aside [data-act="' + name + '"]')?.focus()
-  } else if (open) proj.nextElementSibling?.querySelector('.topic-row .nav')?.focus()
+  if (e.key === 'ArrowLeft' && b.closest('.topics')) proj.querySelector('.nav')?.focus()
+  else if (e.key === 'ArrowRight' && b.closest('.project')) proj.nextElementSibling?.querySelector('.topic-row .nav')?.focus()
 })
 
 
 function topicIconHtml(t, fallback = 'MessageSquare') {
   if (t.running || t.status === 'running') return '<span class="topic-status" title="执行中"><span class="dot pulse"></span></span>'
-  if (t.relayFailure || t.status === 'failed') return '<span class="topic-status" title="执行失败"><span class="dot err"></span></span>'
+  if (t.failure || t.status === 'failed') return '<span class="topic-status" title="执行失败"><span class="dot err"></span></span>'
   if (pendingGates(t).length || t.status === 'waiting_human')
     return '<span class="topic-status" title="等待人工确认"><span class="dot warn"></span></span>'
   return ic(fallback)
 }
 
+function quotaButton() {
+  const { source } = capabilities[roleConfig(roles[0]).model]
+  const quota = quotaData.find(q => q.name === source)
+  const remaining = quota?.buckets.reduce((a, b) => !a || b.pct < a.pct ? b : a, null)
+  const label = remaining ? `${remaining.label}剩余 ${remaining.pct}%` : '暂无额度数据'
+  return `<button type="button" class="quota-button" data-act="quota"
+    aria-label="${esc(source)} · ${esc(label)} · 查看所有订阅额度">
+    ${ic(quota ? source : 'ChartPie')}
+    <span class="${remaining?.pct < 20 ? 'low' : ''}">${remaining ? remaining.pct + '%' : '—'}</span>
+  </button>`
+}
+
+function quotaPreview() {
+  const windows = [...new Set(quotaData.flatMap(q => q.buckets.map(b => b.label)))]
+  return `<table>
+    <thead><tr><th>${coreOffline ? '剩余额度 · 离线' : '剩余额度'}</th>${windows.map(label => `<th>${esc(label)}</th>`).join('')}</tr></thead>
+    <tbody>${quotaData.map(q => `<tr>
+      <td><span class="flex">${ic(q.name, 'small')}${esc(q.name)}</span></td>
+      ${windows.map(label => {
+        const bucket = q.buckets.find(b => b.label === label)
+        return `<td class="${bucket?.pct < 20 ? 'low' : ''}">${bucket ? bucket.pct + '%' : '—'}</td>`
+      }).join('')}
+    </tr>`).join('')}</tbody>
+  </table>`
+}
+
 function sidebar() {
   const sidebarScroll = $('aside .scroll')?.scrollTop || 0
-  const totalPending = allPendingGates().length
+  const totalPending = allPendingGates().length + failedTopics().length
   $('aside').innerHTML =
     '<div class="window-tools flex">' +
     iconBtn('sidebar', 'PanelLeft', '收起侧栏 ⌘B') +
     '</div>' +
-    '<div class="space flex">' +
-    btn(
-      'space',
-      ic('Layers') + '<span class="grow truncate">' + esc(space.name) + '</span>' + ic('ChevronsUpDown'),
-      '切换空间',
-    ) +
-    '</div>' +
-    nav('overview','LayoutGrid','空间概览', current === overview) +
     (totalPending
       ? btn('pending', ic('ShieldAlert') + '<span class="truncate">待处理</span>' + `<span class="count-pill">${totalPending}</span>`, `查看 ${totalPending} 项待处理`, 'nav pending-nav')
       : '') +
@@ -4072,37 +4094,21 @@ function sidebar() {
       .map((proj, n) => {
         const projThreads = threads.filter((t) => t.project === n && !t.archived)
           .sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned))
-        const projPending = projectPending(n)
         const root = roots[n]
         const rootStatus = topicStatus(root)
-        const collapsed = proj.expanded ? [] : [root, ...projThreads].flatMap(topicStatus)
-        const badge = !proj.expanded
-          ? (projPending || ['失败','执行中','草稿'].find(s => collapsed.includes(s)))
-          : ''
-        const hint = [proj.name, proj.repo || '无仓库', proj.expanded ? '点击收起' : '点击展开',
-          ...(!proj.expanded && current.project === n ? ['当前：' + (isPrimaryChat(current) ? '主群聊' : current.title)] : [])].join(' · ')
-        const toggleLabel = (proj.expanded ? '收起 ' : '展开 ') + proj.name
-        return `<div class="project ${!proj.expanded && current.project === n ? 'selected' : ''}">
-          <button type="button" class="nav" data-act="toggleProject:${n}" aria-expanded="${proj.expanded}" aria-label="${esc(hint)}">
-            ${ic(proj.expanded ? 'FolderOpen' : 'Folder')}
+        const rootPending = pendingGates(root).length
+        const hint = [proj.name + ' · 主群聊', proj.repo, ...rootStatus].join(' · ')
+        return `<div class="project ${current === root ? 'selected' : ''}">
+          <button type="button" class="nav" data-act="project:${n}" aria-label="${esc(hint)}">
+            ${topicIconHtml(root, 'Users')}
             <span class="truncate">${esc(proj.name)}</span>
-            ${badge ? `<span class="badge ${projPending ? 'warn' : ''}">${esc(badge)}</span>` : ''}
+            ${rootStatus.length ? `<span class="badge ${rootPending ? 'warn' : ''}">${rootPending || esc(rootStatus[0])}</span>` : ''}
           </button>
           ${iconBtn('new:' + n, 'Plus', '在 ' + proj.name + ' 新建话题', 'hover-act')}
           ${iconBtn('projectMenu:' + n, 'Ellipsis', '管理 ' + proj.name, 'hover-act')}
         </div>${
-          proj.expanded
-            ? `<div class="topics">
-                <div class="topic-row primary-row ${current === root ? 'selected' : ''}">
-                  ${btn(
-                    'project:' + n,
-                    topicIconHtml(root, 'Users') +
-                      '<span class="truncate">主群聊</span>' +
-                      (rootStatus.length ? `<span class="badge ${pendingGates(root).length ? 'warn' : ''}" style="margin-left:auto">${pendingGates(root).length || esc(rootStatus[0])}</span>` : ''),
-                    [proj.name + ' · 主群聊', proj.repo || '无仓库', ...rootStatus].join(' · '),
-                    'nav',
-                  )}
-                </div>${
+          projThreads.length
+            ? `<div class="topics">${
                 projThreads
                   .map((t) => {
                     const idx = threads.indexOf(t)
@@ -4114,7 +4120,7 @@ function sidebar() {
                           `<span class="truncate">${esc(t.title)}</span>` +
                           (t.pinned ? `<span class="pin-mark" title="已置顶">${ic('ArrowUp', 'xs')}</span>` : '') +
                           (status.length ? `<span class="badge ${pendingGates(t).length ? 'warn' : ''}" style="margin-left:auto">${pendingGates(t).length || esc(status[0])}</span>` : ''),
-                        [t.title, proj.repo || proj.name, ...(t.pinned ? ['置顶'] : []), ...status].join(' · '),
+                        [t.title, proj.repo, ...(t.pinned ? ['置顶'] : []), ...status].join(' · '),
                         'nav',
                       )}
                       ${iconBtn('topicMenu:' + idx, 'Ellipsis', '话题操作', 'hover-act')}
@@ -4127,7 +4133,8 @@ function sidebar() {
       })
       .join('')}</div>` +
     '<div class="nav-end">' +
-    nav('tab:0', 'Settings', '设置', false, '<kbd>⌘,</kbd>') +
+    quotaButton() +
+    iconBtn('tab:0', 'Settings', '设置 ⌘,') +
     '</div>'
   for (const b of document.querySelectorAll('aside :is(.project,.topic-row) .nav')) b.removeAttribute('title')
   $('aside .scroll').scrollTop = sidebarScroll
@@ -4137,18 +4144,18 @@ function sidebar() {
 function threadParticipants(t) {
   const ids = new Set()
   for (const m of t.messages || []) {
-    if (!m.user && roles[m.author]) ids.add(m.author)
+    if (!m.user && !m.divider && roles[m.author]) ids.add(m.author)
     for (const w of m.workers?.items || []) if (roles[w.role]) ids.add(w.role)
   }
-  for (const id of t.targets || []) if (roles[id]) ids.add(id)
+  if (t.target != null && roles[t.target]) ids.add(t.target)
   return [...ids]
 }
 function header() {
   if (panel && app.clientWidth < 1030) app.classList.add('collapsed')
-  const proj = projects[current.project]
-  const gCount = current !== overview ? pendingGates(current).length : 0
-  const participants = current !== overview ? threadParticipants(current) : []
-  const diffCount = current !== overview ? reviewFiles(current).length : 0
+  const proj = current ? projects[current.project] : null
+  const gCount = current ? pendingGates(current).length : 0
+  const participants = current ? threadParticipants(current) : []
+  const diffCount = current ? reviewFiles(current).length : 0
   const reviewActive = hasReview(current)
   $('#header').innerHTML =
     (app.classList.contains('collapsed') ? iconBtn('sidebar', 'PanelLeft', '展开侧栏 ⌘B') : '') +
@@ -4156,15 +4163,15 @@ function header() {
     (isPrimaryChat(current) ? '<span class="badge">主群聊</span>' : '') +
     (proj?.branch ? `<span class="branch flex">${ic('GitBranch', 'xs')}${esc(proj.branch)}</span>` : '') +
     '<div class="grow"></div>' +
-    (current === overview
-      ? btn('addProject', ic('Plus') + '<span>新建项目</span>', '新建项目', 'outline')
-      : `<div class="actions flex">${iconBtn('threadFind','Search','查找当前对话 ⌘F')}${iconBtn('new', 'Plus', '新话题 ⌘N')}
+    (!current
+      ? ''
+      : `<div class="actions flex">${iconBtn('threadFind','Search','查找当前对话 ⌘F')}
         ${btn(
           'members',
           participants.length
             ? participants.slice(0, 3).map((id) => bot(id)).join('') + (participants.length > 3 ? `<small>+${participants.length - 3}</small>` : '')
             : ic('Users') + '<span>角色</span>',
-          participants.length ? `本话题参与角色 (${participants.length}) · 查看全部空间角色` : '空间角色',
+          participants.length ? `本话题参与角色 (${participants.length}) · 查看全部角色` : '角色',
           'avatars' + (panel === 'members' ? ' on' : ''),
         )}
         ${btn(
@@ -4182,51 +4189,6 @@ function header() {
       `<div class="flex">${ic('AlertTriangle', 'small')}<span>本地服务连接中断（127.0.0.1:41920）· 正在尝试重连…</span></div>` +
       btn('reconnectCore', '立即重连', '立即重连本地服务', 'outline')
   }
-}
-
-/* ========== 空间概览顶部可折叠摘要 ========== */
-function overviewSummaryHtml() {
-  const pending = allPendingGates()
-  return `<section class="overview-card">
-    <div class="ov-head flex">
-      <div class="flex">
-        <h2>${esc(space.name)} · 状态概览</h2>
-        <span class="badge">${projects.length} 个项目</span>
-        ${pending.length ? `<span class="badge warn">${pending.length} 项待确认</span>` : '<span class="badge ok">全部正常</span>'}
-      </div>
-      ${btn('toggleOverviewCard', overviewCollapsed ? '展开摘要' : '收起摘要', '切换概览摘要', 'small')}
-    </div>
-    ${
-      overviewCollapsed
-        ? ''
-        : (pending.length
-            ? `<div class="overview-alert flex">
-                <div class="flex grow truncate">${ic('AlertTriangle', 'small')}<span class="truncate"><b>待确认：</b>${esc(pending[0].gate.title)}（${esc(pending[0].conv.title)}）</span></div>
-                ${btn('jumpGate:' + convPath(pending[0].conv) + ':' + pending[0].gate.id, '前往处理', '前往处理待确认事项', 'solid')}
-              </div>`
-            : '') +
-          `<div class="overview-projects">${
-            projects.length
-              ? projects
-                  .map((p, i) => {
-                    const activeTopics = threads.filter((t) => !t.archived && t.project === i)
-                    const pGates = projectPending(i)
-                    const latest = activeTopics[0]?.title || '暂无独立话题'
-                    return row(
-                      'project:' + i,
-                      'Folder',
-                      p.name,
-                      `<span class="flex" style="gap:6px">${p.branch ? `<span class="badge mono">${esc(p.branch)}</span>` : '<span class="badge">无仓库</span>'}${pGates ? `<span class="badge warn">${pGates} 待审批</span>` : ''}<small>${esc(latest)}</small></span>`,
-                    )
-                  })
-                  .join('')
-              : `<div class="flex" style="padding:12px 4px;justify-content:space-between">
-                  <span class="muted">当前空间还没有项目，打开本地仓库或创建无仓库项目即可开始。</span>
-                  ${btn('addProject', ic('Plus') + '新建项目', '新建项目', 'solid')}
-                </div>`
-          }</div>`
-    }
-  </section>`
 }
 
 /* ========== 执行记录与成员时间线 ========== */
@@ -4414,18 +4376,18 @@ function startRun(t, after = t.messages.length - 1) {
   const run = t.activity = { after, step: 2, count: 1 }
   t.running = true
   t.status = 'running'
-  t.relayFailure = null
-  t.relay = { names: ['工程师', '审查员'], index: 0 }
+  t.failure = null
+  t.activeRole = 1
   function tick() {
     if (t.activity !== run || !t.running) return
     if (run.step === 3) {
       run.step = 4
       t.running = false
       t.status = idleStatus(t)
-      t.relay = null
+      t.activeRole = null
     } else if (++run.count === 4) {
       run.step = 3
-      t.relay.index = 1
+      t.activeRole = 2
     }
     if (t === current && tab < 0) {
       updateBlock('activity', activityHtml(t), true)
@@ -4445,6 +4407,15 @@ function startRun(t, after = t.messages.length - 1) {
 }
 
 /* ========== 审批卡片与处理记录 ========== */
+function gateHeadHtml(g, repo = '') {
+  const isPerm = g.kind === 'permission_approval'
+  return `<div class="gate-head flex">
+    ${isPerm ? ic('ShieldAlert', 'accent') : ic('FileText')}
+    <h3>${isPerm ? `允许${esc(g.requester)}` : ''}${esc(g.title)}？</h3>
+    ${repo ? `<small>${esc(repo)}</small>` : ''}
+  </div>`
+}
+
 function gateActionsHtml(g, inDrawer = false) {
   const isPerm = g.kind === 'permission_approval'
   const revising = !isPerm && (inDrawer ? (g.editing ?? !!g.comment) : !!g.revising)
@@ -4489,10 +4460,7 @@ function gateCardHtml(g) {
   const showComment = !isPerm && (!!g.comment || !!g.revising)
   return `<section class="gate-card" tabindex="-1" data-gate="${esc(g.id)}">
     <div>
-      <div class="gate-head flex">
-        ${isPerm ? ic('ShieldAlert', 'accent') : ic('FileText')}
-        <h3>${isPerm ? `允许${esc(g.requester)}` : ''}${esc(g.title)}？</h3>
-      </div>
+      ${gateHeadHtml(g)}
       <p class="gate-desc">${esc(description)}</p>
     </div>
     ${reference}
@@ -4517,6 +4485,7 @@ function gateCardHtml(g) {
 const transcript = $('#messages')
 // 保留原文语义，避免复制、引用或转为话题时暴露内部引用串。
 function messageText(m) {
+  if (m.divider) return ''
   if (m.user) return m.text || m.attachments?.map(a => a.file.name).join('、') || ''
   const parts = [m.text, m.bullets?.map(b => '- ' + b).join('\n')]
   if (m.codeBlock) parts.push(['\x60\x60\x60' + m.codeBlock.lang, m.codeBlock.code, '\x60\x60\x60'].join('\n'))
@@ -4564,8 +4533,7 @@ function userRow(m, i) {
   const files = items?.length ? `<div class="attachments">${attachmentRows(items, i)}${expandFiles}</div>` : ''
   const quote = m.citation ? citationHtml(m.citation, i) : ''
   const body = m.text || quote ? `<div class="bubble">${quote}${userMessageHtml(m)}</div>` : ''
-  const actions = iconBtn('copy:' + i,'Copy','复制消息') + iconBtn('respond:' + i,'Quote','引用回复') +
-    iconBtn('editDraft:' + i,'Pencil','编辑后重新发送，保留原消息')
+  const actions = iconBtn('copy:' + i,'Copy','复制消息') + iconBtn('respond:' + i,'Quote','引用回复')
   const tools = `<div class="user-actions flex">${actions}</div>`
   return `<div class="user-message" id="question-${i}" data-block="msg-${i}"${m.section ? ` data-section="${m.section}"` : ''}>
     ${files}${body ? `<div class="user-body">${body}${tools}</div>` : tools}</div>`
@@ -4656,6 +4624,7 @@ function searchThread() {
   moveHit(1)
 }
 function toggleFind(open) {
+  if (open && !current) return
   findBar.hidden = !open
   if (open) {
     findInput.focus()
@@ -4719,7 +4688,7 @@ function renderTurns() {
     const text = messageText(m).replace(/\s+/g, ' ').trim()
     const summary = Array.from(text).slice(0, 90).join('')
     const label = '第 ' + (i + 1) + ' 轮'
-    return `<button type="button" data-act="turn:${i}" tabindex="-1" aria-label="${label}，${esc(summary)}" aria-controls="${turn.id}"></button>`
+    return `<button type="button" data-act="turn:${i}" tabindex="-1" aria-label="${label}，${esc(summary)}" aria-controls="${turn.id}"><span></span></button>`
   }).join('')
 }
 
@@ -4832,12 +4801,12 @@ function restorePosition(scope, newTurn = false, progress = false) {
   scope.querySelectorAll('[data-fold]').forEach(el => {
     if (state.folds.has(el.dataset.fold)) el.open = state.folds.get(el.dataset.fold)
   })
-  if (!pos && !newTurn && current === demoThread && !current.running && !current.relayFailure) {
+  if (!pos && !newTurn && current === demoThread && !current.running && !current.failure) {
     feed.scrollTop = 0
   } else if (newTurn) {
     const last = [...transcript.querySelectorAll('.user-message')].pop()
     if (last) feed.scrollTop += last.getBoundingClientRect().top - feed.getBoundingClientRect().top - 36
-  } else if (pos?.follow || (!pos && (current.activity || current.relayFailure || current.gates.length || current.messages.length > 2))) {
+  } else if (pos?.follow || (!pos && (current.activity || current.failure || current.gates.length || current.messages.length > 2))) {
     feed.scrollTop = feed.scrollHeight
   } else {
     const el = pos?.key && transcript.querySelector(
@@ -4900,6 +4869,7 @@ function hidePreview() {
 }
 function previewContent(anchor) {
   const [, kind, key, line] = anchor.dataset.act.split(':')
+  if (anchor.dataset.act === 'quota') return menu.hidden ? quotaPreview() : ''
   if (anchor.closest('aside')) return esc(anchor.getAttribute('aria-label')).replace(' · ', '<br>')
   if (turnNav.contains(anchor)) {
     const label = anchor.getAttribute('aria-label')
@@ -4909,7 +4879,7 @@ function previewContent(anchor) {
   if (kind === 'role') {
     const role = roles[key]
     if (!role) return ''
-    const active = current.running && current.relay?.names[current.relay.index] === people[key]
+    const active = current.running && current.activeRole === Number(key)
     return `<strong>${esc(people[key])}</strong> · ${active ? '执行中' : '空闲'}
       <small>${esc(roleModelText(role))}</small>${esc(role.prompt)}`
   }
@@ -4935,20 +4905,24 @@ function showPreview(anchor) {
   previewAnchor = anchor
   anchor.setAttribute('aria-describedby', preview.id)
   preview.innerHTML = content
-  const isTurn = turnNav.contains(anchor) || !!anchor.closest('aside')
+  const isQuota = anchor.dataset.act === 'quota'
+  const isTurn = turnNav.contains(anchor) || !!anchor.closest('aside .nav')
+  preview.classList.toggle('quota-tip', isQuota)
   preview.classList.toggle('turn-tip', isTurn)
   preview.hidden = false
-  const r = anchor.getBoundingClientRect()
+  const target = anchor.closest('aside .project, aside .topic-row') || anchor
+  const r = target.getBoundingClientRect()
   const w = preview.offsetWidth, h = preview.offsetHeight
   if (isTurn) {
     preview.style.left = r.right + 6 + 'px'
     preview.style.top = Math.max(8, Math.min(innerHeight - h - 8, r.top + (r.height - h) / 2)) + 'px'
     return
   }
-  preview.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + 'px'
+  const left = isQuota ? Math.max(app.getBoundingClientRect().left + 8, r.left + (r.width - w) / 2) : r.left
+  preview.style.left = Math.max(8, Math.min(innerWidth - w - 8, left)) + 'px'
   preview.style.top = (r.top > h + 14 ? r.top - h - 6 : r.bottom + 6) + 'px'
 }
-const previewTargets = '.ref-chip, .role-name, .gate-file, #turn-nav button, aside :is(.project,.topic-row) .nav'
+const previewTargets = '.ref-chip, .role-name, .gate-file, .quota-button, #turn-nav button, aside :is(.project,.topic-row) .nav'
 const previewRoot = $('#app')
 previewRoot.addEventListener('pointerover', e => {
   const anchor = e.target.closest(previewTargets)
@@ -4999,9 +4973,23 @@ function contextMenu() {
     <strong>主对话上下文 · ${pct}%</strong>
     <progress aria-label="主对话上下文占用" value="${used}" max="128000"></progress>
     <small>${used.toLocaleString()} / 128,000 tokens · 估算</small>
-    ${summary ? `<small>${esc(summary)}</small>` : '<small>仅压缩当前主对话发给模型的上下文，聊天记录与文档均保留。</small>'}
-    ${compacting ? '<small>正在整理摘要…</small>' : `<button type="button" class="outline" data-act="compact" ${current.running ? 'disabled title="本轮执行完成后可压缩"' : ''}>压缩上下文</button>`}
+    ${summary ? `<small>${esc(summary)}</small>` : '<small>压缩或清空仅影响发给模型的上下文，聊天记录与文档均保留。</small>'}
+    ${compacting ? '<small>正在整理摘要…</small>' : `<div class="context-actions">
+      <button type="button" class="outline" data-act="compact" ${current.running || !used ? 'disabled title="' + (current.running ? '本轮执行完成后可压缩' : '当前上下文为空') + '"' : ''}>压缩上下文</button>
+      <button type="button" class="outline" data-act="clearContext" ${current.running || !used ? 'disabled title="' + (current.running ? '本轮执行完成后可清空' : '当前已是全新上下文') + '"' : ''}>清空上下文</button>
+    </div>`}
   </div>`
+}
+function clearContext(t) {
+  if (!t || t.running || t.context.compacting || !t.context.used) return
+  t.context.used = 0
+  t.context.summary = '已清空模型上下文 · 后续消息从新分段开始，历史记录保留查看。'
+  if (t.messages.length && !t.messages.at(-1).divider) {
+    t.messages.push({ divider: true, text: '以上历史仅保留查看，已开启新上下文' })
+  }
+  if (t !== current || tab >= 0) return
+  render(true)
+  notify('已清空模型上下文，聊天记录保留')
 }
 function compactContext(t) {
   const context = t.context
@@ -5025,22 +5013,40 @@ function compactContext(t) {
 function messages(newTurn = false) {
   renderTaskSummary()
   if (mounted !== current && !findBar.hidden) toggleFind(false)
-  const empty = !current.messages.length && !current.gates?.length && !current.relayFailure && current !== overview
-  $('#view').classList.toggle('empty', empty)
   const hero = $('#empty-hero')
+  if (!current) {
+    $('#view').classList.add('empty', 'no-project')
+    $('#view').classList.remove('expanded')
+    hero.hidden = false
+    hero.innerHTML = `<h2>Lila Code</h2><p>打开本地目录或新建空白项目即可开始</p>
+      <div class="empty-actions flex">
+        ${btn('addProject:0', ic('Folder') + '打开本地目录', '打开本地目录', 'solid')}
+        ${btn('addProject:1', ic('Plus') + '新建空白项目', '新建空白项目', 'outline')}
+      </div>`
+    mounted = null
+    transcript.innerHTML = ''
+    turnNav.hidden = true
+    turnNav.innerHTML = ''
+    latest.hidden = true
+    restoreDraft()
+    controls()
+    syncHeaderScroll()
+    return
+  }
+  $('#view').classList.remove('no-project')
+  const empty = !current.messages.length && !current.gates?.length && !current.failure
+  $('#view').classList.toggle('empty', empty)
   hero.hidden = !empty
   if (empty) {
     const pName = projects[current.project]?.name || ''
     hero.innerHTML = isPrimaryChat(current)
-      ? `<h2>${esc(pName)}</h2><p>项目主群聊 · 沉淀架构决议，或按 ⌘N 开启独立任务话题</p>`
+      ? `<h2>${esc(pName)}</h2><p>项目主群聊 · 直接开始协作，需要并行或隔离任务时再拆分子话题</p>`
       : `<h2>${esc(current.title || '新话题')}</h2><p>${esc(pName)}</p>`
   }
 
-  let html = ''
-  if (current === overview) html += overviewSummaryHtml()
-
-  html += current.messages
+  let html = current.messages
     .map((m, i) => {
+      if (m.divider) return `<div class="context-divider" data-block="msg-${i}"><span>${esc(m.text)}</span></div>`
       if (m.user) return userRow(m,i)
       const authorName = people[m.author] || 'Lila'
       return `<article class="reply" data-block="msg-${i}">
@@ -5055,14 +5061,14 @@ function messages(newTurn = false) {
           ${iconBtn('copy:' + i, 'Copy', '复制回复')}
           ${btn('respond:' + i, ic('Quote','xs') + '引用', '引用回复')}
           ${btn('quote:' + i, ic('CornerUpRight') + '转为话题', '转为独立话题')}
-          ${current === overview ? '' : iconBtn('replyMore:' + i,'Ellipsis','更多回复操作')}
+          ${btn('askOther:' + i, ic('Users', 'xs') + '请他复核', '请其他角色复核')}
         </div>
       </article>${m.reviewRequested ? gatesHtml(current) : ''}${current.activity?.after === i ? activityHtml(current) : ''}`
     })
     .join('')
 
-  if (current.relayFailure) {
-    const rf = current.relayFailure
+  if (current.failure) {
+    const rf = current.failure
     html += `<section class="activity" data-block="build-error">
       <div class="trace">
         ${terminal('build-error-log', 'nsh build apps/desktop', ['Compiling Composer.tsx', 'Timeout: Composer.tsx:88'], 'failed', '30 秒', true)}
@@ -5072,12 +5078,8 @@ function messages(newTurn = false) {
     <section class="error-card">
       <div class="err-title flex">${ic('AlertTriangle', 'small')}<span>${esc(people[rf.roleIndex] || '成员')} 执行失败</span></div>
       <div class="err-msg">${esc(rf.message)}</div>
-      <div class="flex" style="justify-content:space-between;flex-wrap:wrap">
-        <small class="muted">后续队列：${rf.remaining.length ? rf.remaining.map((id) => '@' + people[id]).join(' → ') : '无'}</small>
-        <div class="flex">
-          ${btn('retryRelay', ic('RotateCw', 'xs') + '重试当前', '重试当前角色', 'solid')}
-          ${rf.remaining.length ? btn('skipRelay', '跳过并继续', '跳过当前角色并继续后续接力', 'outline') : ''}
-        </div>
+      <div class="flex" style="justify-content:flex-end">
+        ${btn('retryRun', ic('RotateCw', 'xs') + '重试当前', '重试当前执行', 'solid')}
       </div>
     </section>`
   }
@@ -5247,87 +5249,68 @@ composer.addEventListener('drop', (e) => {
 
 /* ========== Composer 控制条 ========== */
 const hasDraft = (t) => !!t.draft.trim() || t.attachments.length > 0
-const effectiveDefault = () => space.defaults || globalDefaults
+const roleConfig = r => !r || r.model === -1 ? globalDefaults : r
 const roleModelText = (r, withPrefix = false) => {
-  const config = !r || r.model === -1 ? effectiveDefault() : r
-  const prefix = withPrefix && r?.model === -1 ? (space.defaults ? '空间默认 · ' : '全局默认 · ') : ''
-  return prefix + (capabilities[config.model].provider != null ? modelSource(config) : summary(config))
+  const config = roleConfig(r)
+  const prefix = withPrefix && r?.model === -1 ? '全局默认 · ' : ''
+  return prefix + summary(config)
 }
 
 function responderChipHtml() {
-  if (current === overview) return ''
-  const targets = current.targets.filter(id => roles[id])
-  if (targets.length > 1) {
-    const order = targets.map(id => people[id]).join(' → ')
-    const detail = targets.map(id => `${people[id]}（${roleModelText(roles[id])}）`).join(' → ')
-    return btn('mention', `<span class="truncate">${esc(order)}</span><small>依次接力</small>`, '本轮接力顺序：' + detail, 'responder-chip')
-  }
-  const id = targets[0] ?? 0
+  if (!current) return ''
+  const id = current.target != null && roles[current.target] ? current.target : 0
   const r = roles[id]
   if (!r) return ''
   const model = roleModelText(r)
   return btn('mention', `${bot(id)}<span class="truncate">${esc(people[id])}</span><small class="truncate">${esc(model)}</small>`,
-    `当前响应者：${people[id]} · ${model} · 权限上限 ${r.access || '可写'}（点击切换或点名）`, 'responder-chip')
-}
-
-function lowQuotaAlert() {
-  for (const q of quotaData) {
-    const low = q.buckets.find(b => b.pct < 20)
-    if (low) return `${q.name} ${low.label}剩余 ${low.pct}%`
-  }
-  return ''
+    `当前响应者：${people[id]} · ${model} · 权限上限 ${r.access || '可写'}（点击切换）`, 'responder-chip')
 }
 
 function controls() {
-  const archive = $('#archive-banner')
-  archive.hidden = !current.archived
-  composer.hidden = !!current.archived
-  if (current.archived) archive.innerHTML = '此话题已归档，仍可处理待办。' +
-    btn('recover:'+threads.indexOf(current),'恢复话题','恢复话题','outline')
   const relayEl = $('#relay-strip')
+  if (!current) {
+    relayEl.hidden = true
+    composer.hidden = true
+    $('#queue-list').innerHTML = ''
+    attachmentList.innerHTML = ''
+    $('#prompts').innerHTML = ''
+    $('#prompts').hidden = true
+    return
+  }
+  composer.hidden = false
   relayEl.hidden = !current.running
   if (current.running) {
-    const r = current.relay
-    const label = r ? `${r.index+1}/${r.names.length}　${r.names[r.index]} 执行中` : '正在生成回复…'
+    const label = current.activeRole != null && people[current.activeRole] ? `${people[current.activeRole]} 执行中` : '正在生成回复…'
     relayEl.innerHTML = `<span class="dot pulse"></span><span class="grow truncate">${esc(label)}</span>
-      ${btn('stop', ic('Square') + '停止本轮', '停止本轮，保留草稿和队列')}`
+      ${btn('stop', ic('Square') + '停止本轮', '停止本轮，保留草稿')}`
   }
   $('#queue-list').innerHTML = queueHtml(current)
   draftContext()
   composer.classList.toggle('running', !!current.running)
   attachmentList.innerHTML = attachmentRows(current.attachments)
-  input.setAttribute('aria-placeholder', current === overview
-    ? '向空间总管提问，或点击左下角引用项目原文…'
-    : `输入消息… @ 引用角色或仓库文件，/ 调用技能`)
+  input.setAttribute('aria-placeholder', `输入消息… @ 切换角色或引用文件，/ 调用技能`)
 
   const available = hasAvailableModels()
   const accessIcon = current.access === '完全权限' ? 'ShieldAlert' : current.access === '可写' ? 'ShieldCheck' : 'Shield'
   const accessCls = current.access === '完全权限' ? 'warn-access' : ''
 
   const noModelCta = !available ? btn('tab:0', ic('Cpu') + '配置模型', '前往配置可用模型', 'solid') : ''
-  const lowQuota = lowQuotaAlert()
 
   $('.tools').innerHTML =
     iconBtn('attach', 'Paperclip', '添加图片和文件') +
-    (current === overview
-      ? threads.length
-        ? btn('reference', ic('Quote') + '引用原文', '引用项目原文')
-        : ''
-      : iconBtn('mention', 'AtSign', '引用角色、文件或文档 (@)') + iconBtn('skillMenu', 'Slash', '调用技能 (/)') + responderChipHtml()) +
+    iconBtn('mention', 'AtSign', '切换角色或引用文件 (@)') +
+    iconBtn('skillMenu', 'Slash', '调用技能 (/)') +
+    responderChipHtml() +
     noModelCta +
     '<div class="grow"></div>' +
-    (lowQuota ? btn('quota', ic('AlertTriangle', 'xs') + '额度偏低', lowQuota + '，点击查看订阅额度', 'low-quota-chip') : '') +
     contextButton() +
     btn('access', ic(accessIcon) + esc(current.access) + ic('ChevronsUpDown'), '本轮权限上限', accessCls) +
     (current.running ? btn('steer','立即补充','立即补充到当前任务 ⌘↵','steer-now') : '') +
     `<button id="send" class="solid" data-act="send" aria-label="发送" title="发送 ↵">${ic('ArrowUp')}</button>`
 
   $('#prompts').innerHTML =
-    current === overview
-      ? projects.length
-        ? btn('summary', '汇总所有项目进度与待确认项', '汇总项目进度')
-        : btn('addProject', ic('Plus') + '新建项目', '新建项目')
-      : !projects[current.project]?.repo ? btn('planTopic','梳理目标与下一步','梳理目标与下一步')
+    !projects[current.project]?.branch
+      ? btn('planTopic','梳理目标与下一步','梳理目标与下一步')
       : btn('understand', '理解仓库结构', '理解仓库结构') +
         btn('audit', '只读审查改动', '只读审查改动') +
         (skills.some(s => s.name === 'dual-model-arch-flow' && skillActive(s)) ? btn('runDualFlow', '/dual-model-arch-flow 发起双模型流程', '发起双模型流程') : '')
@@ -5340,11 +5323,16 @@ let draftOwner, draftRange
 function restoreDraft() {
   if (draftOwner !== current) {
     if (draftOwner) draftOwner.draftNodes = [...input.childNodes]
-    input.replaceChildren(...(current.draftNodes || [current.draft]))
-    delete current.draftNodes
+    if (current) {
+      input.replaceChildren(...(current.draftNodes || [current.draft]))
+      delete current.draftNodes
+    } else {
+      input.replaceChildren()
+    }
     draftOwner = current
     draftRange = null
   }
+  if (!current) return
   for (const tag of input.querySelectorAll('[data-role]')) {
     const id = tag.dataset.role
     if (!roles[id]) tag.remove()
@@ -5397,7 +5385,7 @@ function candidates(trigger, anchor) {
   let html = ''
   if(prefix === '@') {
     const members = memberMenuRows(query)
-    if (members) html += '<div class="title">空间角色</div>' + members
+    if (members) html += '<div class="title">角色</div>' + members
     const files = sources(current).map((file,i) => matches(file.name,file.detail)
       ? btn('source:' + i,ic(file.kind === 'diff' ? 'GitCompare' : 'FileText') +
         `<span class="grow truncate">${esc(file.name)}<small class="truncate">${esc(file.detail)}</small></span>`,
@@ -5409,7 +5397,7 @@ function candidates(trigger, anchor) {
           <span class="badge">${esc(s.scope)}</span>${current.skill === s.name ? ic('Check','xs') : ''}`,
           '/' + s.name + ' · ' + s.desc,'row') : '').join('')
     if (items) html = '<div class="title">选择编排技能</div>' + items
-    if (!query) html += '<hr>' + row('tab:2','Blocks','管理技能与 MCP')
+    if (!query) html += '<hr>' + row('tab:4','Blocks','管理技能与编排')
   }
   if (!html && query) return hideMenu()
   popup(anchor, html || '<div class="hint">暂无候选项</div>')
@@ -5419,7 +5407,7 @@ function candidates(trigger, anchor) {
 
 function updatePicker() {
   hideMenu()
-  if (current === overview || !input.matches(':focus')) return
+  if (!current || !input.matches(':focus')) return
   const t = triggerBeforeCaret()
   if (t) candidates(t, $('[data-act="' + (t.prefix === '@' ? 'mention' : 'skillMenu') + '"]'))
 }
@@ -5435,13 +5423,21 @@ function insertReference(kind, value, toggle = false) {
   const range = selection.getRangeAt(0)
   const match = triggerBeforeCaret()
   if (match?.prefix === prefix) range.setStart(range.startContainer, match.start)
-  const existing = kind === 'skill' ? input.querySelector('[data-skill]') : null
-  if (toggle && current.targets.includes(value)) {
-    input.querySelectorAll(`[data-role="${value}"]`).forEach(el => el.remove())
+  if (toggle && isRole && current.target === value) {
+    input.querySelectorAll('[data-role]').forEach(el => el.remove())
   } else {
-    if (existing) {
-      if (existing.dataset.skill !== value) notify('本轮技能已替换为 /' + value)
-      existing.remove()
+    if (kind === 'skill') {
+      const existing = input.querySelector('[data-skill]')
+      if (existing) {
+        if (existing.dataset.skill !== value) notify('本轮技能已替换为 /' + value)
+        existing.remove()
+      }
+    } else if (isRole) {
+      const existing = input.querySelector('[data-role]')
+      if (existing) {
+        if (Number(existing.dataset.role) !== value) notify('本轮响应者已切换为 @' + people[value])
+        existing.remove()
+      }
     }
     const label = prefix + (isRole ? people[value] : value)
     document.execCommand('insertHTML',false,referenceHtml(kind,value,label))
@@ -5453,41 +5449,17 @@ function insertReference(kind, value, toggle = false) {
   changeDraft()
 }
 
-function restoreMessage(m, mode) {
-  if (current.editing) return notify('请先完成或取消当前编辑')
-  // 临时编辑不会覆盖当前话题尚未发送的草稿或原始附件。
-  current.editing = {mode, nodes:[...input.childNodes], files:current.attachments, citation:current.citation}
-  current.citation = m.citation
-  current.attachments = (m.attachments || []).map(a => attachment(a.file))
-  input.innerHTML = m.parts.map(part => {
-    if (typeof part === 'string') return esc(part)
-    const id = part.id ?? (part.kind === 'role' ? people.indexOf(part.text.slice(1)) : part.text.slice(1))
-    if (part.kind === 'role' && !roles[id]) return esc(part.text)
-    return referenceHtml(part.kind,id,part.text)
-  }).join('')
-  draftRange = null
-  controls()
-  focusDraft()
-}
-function finishDraft(cancel = false) {
-  const edit = current.editing
-  if (cancel && edit?.original) current.queue.splice(edit.original.n,0,edit.original.m)
-  if (!cancel && edit?.original) edit.original.m.attachments.forEach(a => URL.revokeObjectURL(a.url))
-  if (cancel) current.attachments.forEach(a => URL.revokeObjectURL(a.url))
-  input.replaceChildren(...(edit?.nodes || []))
-  current.attachments = edit?.files || []
-  current.citation = edit?.citation
-  current.editing = null
+function clearDraft() {
+  input.replaceChildren()
+  current.attachments = []
+  current.citation = null
   current.expanded = false
   draftRange = null
   controls()
 }
 
 function draftContext() {
-  const edit = current.editing
-  $('#draft-context').innerHTML =
-    (edit ? `<div class="flex muted small"><span class="grow">${edit.mode === 'queue' ? '编辑待发送消息' : '编辑后重新发送 · 原消息保留，取消后恢复原草稿'}</span>${iconBtn('cancelEdit','X','取消编辑')}</div>` : '') +
-    (current.citation ? citationHtml(current.citation) : '')
+  $('#draft-context').innerHTML = current.citation ? citationHtml(current.citation) : ''
   $('#view').classList.toggle('expanded', !!current.expanded)
   const label = current.expanded ? '收起输入框' : '展开输入框'
   const expand = $('[data-act="expandEditor"]')
@@ -5498,25 +5470,25 @@ function draftContext() {
 
 function queueHtml(t) {
   const queue = t.queue
-  if (!queue.length || t.editing?.mode === 'queue') return ''
+  if (!queue.length) return ''
   return `<div class="queued flex">
     ${btn('toggleQueue', ic(t.queueOpen?'ChevronDown':'ChevronRight','xs') + `待发送 ${queue.length} 条`, '查看待发送消息')}
-    <span class="grow truncate">${t.running && !t.queuePaused ? '本轮结束后依次发送' : '已暂停，等待手动发送'}</span>
-    ${!t.running ? btn('resumeQueue','继续发送','继续发送队列','outline') : ''}</div>` +
+    <span class="grow truncate">${t.running ? '本轮结束后依次发送' : '任务已停止，可手动发送或取消'}</span>
+    ${!t.running ? btn('flushQueue','发送队列','发送待发送队列','outline') : ''}</div>` +
     (t.queueOpen ? queue.map((m,i) => `<div class="queued flex">
       <span>${i+1}</span><span class="grow truncate">${esc(messageText(m))}</span>
-      ${i ? iconBtn('earlier:' + i,'ArrowUp','上移') : ''}
-      ${iconBtn('editQueued:' + i,'Pencil','移回输入框编辑')}
       ${iconBtn('cancelQueued:' + i,'X','取消排队')}</div>`).join('') : '')
 }
 function changeDraft() {
+  if (!current) return
   // 清空编辑器后浏览器可能保留一个占位 <br>。
   const empty = !input.textContent && input.querySelectorAll('br').length <= 1
   input.classList.toggle('empty', empty)
   current.draft = empty ? '' : input.innerText.replace(/\u00a0/g, ' ')
-  const targets = [...new Set([...input.querySelectorAll('[data-role]')].map(tag => Number(tag.dataset.role)))]
-  const changed = targets.join() !== current.targets.join()
-  current.targets = targets
+  const roleTag = input.querySelector('[data-role]')
+  const target = roleTag ? Number(roleTag.dataset.role) : null
+  const changed = target !== current.target
+  current.target = target
   current.skill = input.querySelector('[data-skill]')?.dataset.skill || null
   if (changed) {
     const chip = $('.tools .responder-chip')
@@ -5531,20 +5503,19 @@ function changeDraft() {
   }
   const sendBtn = $('#send')
   if (sendBtn) {
-    const editing = current.editing?.mode === 'queue'
-    const queue = current.running && !editing
-    const label = editing ? '保存修改' : coreOffline ? '等待重连' : queue ? '稍后发送' : '发送'
+    const queue = !!current.running
+    const label = coreOffline ? '等待重连' : queue ? '稍后发送' : '发送'
     sendBtn.hidden = queue && !ready
-    sendBtn.disabled = !ready || (!editing && (!hasAvailableModels() || coreOffline))
-    sendBtn.title = !editing && coreOffline ? '服务已断开，草稿将保留' : label + ' ↵'
+    sendBtn.disabled = !ready || !hasAvailableModels() || coreOffline
+    sendBtn.title = coreOffline ? '服务已断开，草稿将保留' : label + ' ↵'
     sendBtn.setAttribute('aria-label',label)
-    sendBtn.classList.toggle('enqueue',editing || queue)
-    sendBtn.innerHTML = editing ? '保存' : queue ? '稍后发送' : ic('ArrowUp')
+    sendBtn.classList.toggle('enqueue',queue)
+    sendBtn.innerHTML = queue ? '稍后发送' : ic('ArrowUp')
     const steerButton = $('.steer-now')
     if (steerButton) {
-      steerButton.hidden = !ready || editing
+      steerButton.hidden = !ready
       steerButton.disabled = sendBtn.disabled
-      const receiver = people[targets[0]] || current.relay?.names[current.relay.index] || '当前成员'
+      const receiver = people[target ?? current.activeRole ?? 0] || '当前成员'
       steerButton.title = '立即补充给' + receiver + '（加入当前步骤） ⌘↵'
     }
   }
@@ -5594,15 +5565,13 @@ function takeDraft() {
   const message = draftMessage()
   message.attachments = current.attachments
   message.citation = current.citation
-  message.targets = [...current.targets]
+  message.target = current.target
   message.access = current.access
-  current.attachments = []
-  finishDraft()
+  clearDraft()
   return message
 }
 
 function canDeliver() {
-  if (current.archived) { notify('请先恢复话题'); return false }
   if (current.skill && !skills.some(s => s.name === current.skill && skillActive(s))) {
     notify('技能不可用，请重新选择')
     return false
@@ -5612,37 +5581,32 @@ function canDeliver() {
   return true
 }
 
-// 原型把每轮输入和自动回复放在同一话题，排队消息保留入队时的点名顺序和权限。
+// 原型把每轮输入和自动回复放在同一话题，单轮由指定角色或默认主协调响应。
 function deliver(t, message) {
   const { text, skill: usedSkill } = message
-  if (t.pending && !isPrimaryChat(t) && t !== overview) {
+  if (t.pending && !isPrimaryChat(t)) {
     t.title = Array.from(text.split('\n')[0] || message.attachments[0].file.name).slice(0, 18).join('')
     t.pending = false
     if (!threads.includes(t)) threads.unshift(t)
   }
-  const who = message.targets.length ? message.targets : [0]
+  const responder = message.target != null && roles[message.target] ? message.target : 0
   t.messages.push(message)
-  for (const i of who) {
-    const matchArch = /架构|仓库|模块/.test(text) && t.diffFiles.length > 0
-    const file = message.parts.find(p => p.kind === 'source')
-    const answer =
-      t === overview
-        ? projects.map((p, n) => `${p.name} · ${threads.find((t) => t.project === n && !t.archived)?.title || '暂无独立话题'}`).join('\n') || '当前空间还没有项目。'
-        : usedSkill
-          ? `已按技能 \x60/${usedSkill}\x60 启动编排。${t.artifacts.length ? '可以在审阅区查看文档版本，在对话顶部查看任务摘要。' : ''}`
-          : file
-            ? `已将 ${file.text} 加入本轮上下文。${message.access === '只读' ? '本轮仅进行只读检查。' : ''}`
-            : matchArch
-              ? '桌面端、Lila Core 与执行端之间的关系如下，相关实现见 {{ref:diff:Shell.tsx:Shell.tsx:42}}。'
-              : /审查|改动/.test(text) && t.diffFiles.length > 0
-                ? '已完成只读检查。具体改动可在 {{ref:diff:Composer.tsx:Composer.tsx:88}} 查看。'
-                : '已收到这条消息。当前为本地交互原型，未连接真实模型。'
-    t.messages.push(reply(answer, i, { modelLabel: roleModelText(roles[i], false), figure: matchArch }))
-  }
+  const matchArch = /架构|仓库|模块/.test(text) && t.diffFiles.length > 0
+  const file = message.parts.find(p => p.kind === 'source')
+  const answer = usedSkill
+    ? `已按技能 \x60/${usedSkill}\x60 启动编排。${t.artifacts.length ? '可以在审阅区查看文档版本，在对话顶部查看任务摘要。' : ''}`
+    : file
+      ? `已将 ${file.text} 加入本轮上下文。${message.access === '只读' ? '本轮仅进行只读检查。' : ''}`
+      : matchArch
+        ? '桌面端、Lila Core 与执行端之间的关系如下，相关实现见 {{ref:diff:Shell.tsx:Shell.tsx:42}}。'
+        : /审查|改动/.test(text) && t.diffFiles.length > 0
+          ? '已完成只读检查。具体改动可在 {{ref:diff:Composer.tsx:Composer.tsx:88}} 查看。'
+          : '已收到这条消息。当前为本地交互原型，未连接真实模型。'
+  t.messages.push(reply(answer, responder, { modelLabel: roleModelText(roles[responder], false), figure: matchArch }))
   t.context.used = Math.min(128000, t.context.used + text.length + 320)
 }
 function drainQueue(t) {
-  if (!t.queue.length || t.queuePaused || t.running || t.editing?.mode === 'queue' || coreOffline || !hasAvailableModels()) return
+  if (!t.queue.length || t.running || coreOffline || !hasAvailableModels()) return
   while (t.queue.length) deliver(t, t.queue.shift())
   t.queueOpen = false
   if (t === current && tab < 0) {
@@ -5653,15 +5617,9 @@ function drainQueue(t) {
   }
 }
 function send() {
-  if (!hasDraft(current)) return
-  const original = current.editing?.original
-  if (!original && !canDeliver()) return
+  if (!hasDraft(current) || !canDeliver()) return
   const message = takeDraft()
-  if (original) {
-    message.access = original.m.access
-    current.queue.splice(original.n, 0, message)
-    controls()
-  } else if (current.running) {
+  if (current.running) {
     current.queue.push(message)
     current.queueOpen = true
     controls()
@@ -5674,7 +5632,7 @@ function send() {
 
 function steer() {
   if (!current.running || !hasDraft(current) || !canDeliver()) return
-  const receiver = current.targets[0] ?? people.indexOf(current.relay?.names[current.relay.index])
+  const receiver = current.target ?? current.activeRole ?? 0
   const who = roles[receiver] ? receiver : 0
   const msg = takeDraft()
   current.messages.push(msg, reply('收到，我会在当前步骤中处理这条补充要求。', who, {
@@ -5685,41 +5643,46 @@ function steer() {
 }
 
 function openThread(t, scene = false) {
+  if (!t) {
+    panel = ''
+    current = null
+    tab = -1
+    if (mobile.matches) app.classList.add('collapsed')
+    render()
+    return
+  }
   if (t !== current && !scene) {
     t.reviewDetail = null
     activeArtifactIndex = 0
     artifactViewMode = 'diff'
     expandedMember = -1
   }
-  if (t === overview) panel = ''
   current = t
-  if (t.project >= 0 && projects[t.project]) projects[t.project].expanded = true
   tab = -1
   if (mobile.matches) app.classList.add('collapsed')
   render()
 }
 
-function newTopic(project = current.project, text = '') {
+function newTopic(project = current?.project, text = '') {
   if (!projects[project]) return projectDialog()
   const blank = threads.find(
-    (t) => t.project === project && t.pending && !t.archived && !hasDraft(t) && !t.citation && !t.editing,
+    (t) => t.project === project && t.pending && !t.archived && !hasDraft(t) && !t.citation,
   )
   const t = blank || conversation(project)
-  if (blank) Object.assign(t, space.defaults || globalDefaults, { access: space.access })
+  if (blank) Object.assign(t, globalDefaults, { access: defaultAccess })
   t.draft = text
   delete t.draftNodes
   if (draftOwner === t) setDraft(text)
   t.title = '新话题'
   t.pending = true
   if (!blank) threads.unshift(t)
-  projects[project].expanded = true
   openThread(t)
   input.focus()
 }
 
-/* ========== 右侧抽屉（空间角色 & 审阅） ========== */
+/* ========== 右侧抽屉（角色 & 审阅） ========== */
 function memberMenuRows(query = '') {
-  return spaceRoleIds()
+  return roleIds()
     .filter(i => people[i].toLowerCase().includes(query))
     .map((i) =>
       btn(
@@ -5730,8 +5693,8 @@ function memberMenuRows(query = '') {
           '<small>' +
           esc(roleModelText(roles[i], true)) +
           '</small></span>' +
-          (current.targets.includes(i) ? ic('Check') : ic('AtSign')),
-        '点名 ' + people[i],
+          (current.target === i ? ic('Check') : ic('AtSign')),
+        '切换本轮响应者为 ' + people[i],
         'row',
       ),
     )
@@ -5742,7 +5705,7 @@ function renderMembersDrawer() {
   const memberCard = (i) => {
     const r = roles[i]
     const open = expandedMember === i
-    const targeted = current.targets.includes(i)
+    const targeted = current.target === i
     return `<div class="member-item ${open ? 'open' : ''}">
       <div class="member-main">
         <button type="button" class="member-info flex" data-act="expandMember:${i}" title="查看角色详情">
@@ -5755,7 +5718,7 @@ function renderMembersDrawer() {
         ${btn(
           'pick:' + i,
           targeted ? ic('Check', 'small') : ic('AtSign', 'small'),
-          targeted ? '取消点名 ' + people[i] : '在输入区 @' + people[i],
+          targeted ? '取消指定 ' + people[i] : '本轮交给 @' + people[i],
           'icon' + (targeted ? ' on' : ''),
         )}
       </div>
@@ -5772,7 +5735,7 @@ function renderMembersDrawer() {
     </div>`
   }
 
-  return '<small>本空间所有项目均可点名。实际执行权限取角色上限与输入区权限的较严者。</small>' + spaceRoleIds().map(memberCard).join('')
+  return '<small>所有项目共用。输入 @ 可切换本轮响应者；实际执行权限取角色上限与输入区权限的较严者。</small>' + roleIds().map(memberCard).join('')
 }
 
 function renderDiffHtml(files, expanded = false) {
@@ -5841,27 +5804,9 @@ function documentDetail() {
       ${v > 1 ? segment('artView',['差异','全文'],diff ? 0 : 1) : '<small>首版全文</small>'}
       <div class="grow"></div>
       ${iconBtn('copyArtifact','Copy','复制全文')}
-      ${v === art.version ? iconBtn('editArtifact','Pencil','编辑并另存新版本') : ''}
+      ${iconBtn('openDocIde','ExternalLink','在 IDE 中打开文档')}
       ${iconBtn('expandArtifact','Maximize2','放大查看文档')}
     </div><div class="art-body">${documentBody(art)}</div>`
-}
-
-function editArtifact(art) {
-  const versions = art.versions
-  const text = art.preview.join('\n')
-  const pending = pendingGates(current).find(g => g.artifact === art.name)
-  formDialog('编辑 ' + art.name, `<small>${pending ? `当前 v${pending.version} 正待审批；保存为新版本不会改动原送审内容。` : '另存为新版本，保留历史记录以便对比。'}</small>
-    <label>文档内容<textarea name="text" required rows="12">${esc(text)}</textarea></label>`, v => {
-    if (v.text === text) return '内容没有变化'
-    art.preview = v.text.split('\n')
-    art.author = '我'
-    art.view = ++art.version
-    art.base = 0
-    versions.push({author:art.author, preview:art.preview})
-    artifactViewMode = 'diff'
-    sidePanel()
-    notify(pending ? `已另存为 v${art.version}；原 v${pending.version} 审批仍待处理` : `已另存为 v${art.version}`)
-  },'另存为 v' + (art.version+1))
 }
 $('#right').addEventListener('change', e => {
   const key = e.target.dataset.version
@@ -5873,7 +5818,7 @@ $('#right').addEventListener('change', e => {
   $('select[data-version="'+key+'"]')?.focus()
 })
 // 审阅列表只呈现有内容的分组。工作区改动与话题内交付的文档分开。
-const hasReview = t => t !== overview && !!(pendingGates(t).length || t.artifacts.length ||
+const hasReview = t => !!t && !!(pendingGates(t).length || t.artifacts.length ||
   (t.diffFiles.length && (t.reviewWorkspace || t.topicPaths.length)))
 const topicFiles = t => t.diffFiles.filter(f => t.topicPaths.includes(f.name))
 const reviewFiles = t => t.topicOnly ? topicFiles(t) : t.diffFiles
@@ -5971,36 +5916,29 @@ document.addEventListener('toggle', e => {
   const toggle = $('#right [data-act="toggleAllDiff"]')
   if (toggle) toggle.textContent = allFilesOpen() ? '全部折叠' : '全部展开'
 },true)
-// 任务摘要跟随话题，展开或收起时不重建消息和输入框。
+// 任务摘要由 Agent 通过白板原语自动维护，前端只读展示。
 function hasTaskSummary(t) {
+  if (!t) return false
   const s = t.taskSummary
-  return !!(s.goal || s.decisions.length || s.openQuestions.length || s.resolved?.length)
+  return !!(s.goal || s.decisions.length || s.openQuestions.length)
 }
 function renderTaskSummary() {
   const box = $('#task-summary')
-  const s = current.taskSummary
-  box.hidden = current === overview || !hasTaskSummary(current)
+  box.hidden = !hasTaskSummary(current)
   if (box.hidden) { box.innerHTML = ''; return }
+  const s = current.taskSummary
   const stats = [s.decisions.length && s.decisions.length+' 项决议',
-    s.openQuestions.length && s.openQuestions.length+' 个待确认问题',
-    !s.openQuestions.length && s.resolved?.length && s.resolved.length+' 个问题已解决'].filter(Boolean)
+    s.openQuestions.length && s.openQuestions.length+' 个待确认问题'].filter(Boolean)
   const section = (title,html) => html ? `<section><h4>${title}</h4><div class="grow">${html}</div></section>` : ''
-  const decisions = s.decisions.map((text,i) => {
-    const source = s.sources?.[i]
-    return `<li>${esc(text)}${source ? btn('decisionSource:'+i,esc(source.label)+' ↗','定位来源消息','decision-source') : ''}</li>`
-  }).join('')
-  const questions = s.openQuestions.map((text,i) => `<div class="summary-question">
-    <span class="grow">${esc(text)}</span><div class="flex">
-    ${current.archived ? '' : btn('quoteQuestion:'+i,ic('Quote','xs')+'引用','引用到输入框')}
-    ${btn('resolveQuestion:'+i,ic('Check','xs')+'已解决','标为已解决','outline')}</div></div>`).join('')
+  const decisions = s.decisions.map((text) => `<li>${esc(text)}</li>`).join('')
+  const questions = s.openQuestions.map((text) => `<li>${esc(text)}</li>`).join('')
   box.innerHTML = `<button type="button" data-act="toggleTask" aria-expanded="${!!s.open}" aria-controls="task-body">
       ${ic(s.open ? 'ChevronDown' : 'ChevronRight','xs')}<strong>任务摘要</strong>
       <small class="truncate">${stats.join(' · ')}</small></button>
     <div id="task-body" class="scroll" ${s.open ? '' : 'hidden'}>
       ${section('目标',esc(s.goal))}
       ${section('已确认',decisions && '<ul>'+decisions+'</ul>')}
-      ${section('待确认',questions)}
-      ${section('已解决',(s.resolved || []).map(q => `<p>${esc(q)}</p>`).join(''))}
+      ${section('待确认',questions && '<ul>'+questions+'</ul>')}
     </div>`
 }
 function toggleTask(open) {
@@ -6014,24 +5952,31 @@ function toggleTask(open) {
 
 function requestFoot(gate) {
   if (!gate) return ''
+  const error = gate.error ? `<small role="alert">${esc(gate.error)}</small>` : ''
+  if (gate.command) {
+    return `<div class="drawer-foot">
+      ${error}
+      <div class="gate-actions flex">${gateActionsHtml(gate, true)}</div>
+    </div>`
+  }
   const art = current.artifacts[activeArtifactIndex]
   const currentView = art ? (art.view || art.version) : 0
   if (gate.artifact && (art?.name !== gate.artifact || currentView !== gate.version))
     return `<div class="drawer-foot"><div class="version-hint"><span>当前查看 v${currentView}，切回送审版 v${gate.version} 后可审批</span>${btn('request:'+gate.id,'返回送审版 v'+gate.version,'返回送审版','outline')}</div></div>`
-  const perm = !!gate.command
   const editing = gate.editing ?? !!gate.comment
   return `<div class="drawer-foot">
-    <div class="review-tools"><span class="badge warn">${perm ? '命令授权' : '送审 v'+gate.version}</span>
-    <strong>${esc(gate.title)}</strong></div>
-    ${!perm && editing ? `<input class="gate-comment" aria-label="审阅批注" data-gate-comment="${esc(gate.id)}" placeholder="填写具体修改建议…" value="${esc(gate.comment)}">` : ''}
-    ${gate.error ? `<small role="alert">${esc(gate.error)}</small>` : ''}
+    <div class="review-tools"><span class="badge warn">送审 v${gate.version}</span>
+      <strong>${esc(gate.title)}</strong></div>
+    ${editing ? `<input class="gate-comment" aria-label="审阅批注" data-gate-comment="${esc(gate.id)}" placeholder="填写具体修改建议…" value="${esc(gate.comment)}">` : ''}
+    ${error}
     <div class="review-tools">
-      ${perm ? '' : iconBtn('drawerNote:'+gate.id,editing ? 'X' : 'MessageSquare',editing ? '收起批注' : '添加批注')}
+      ${iconBtn('drawerNote:'+gate.id,editing ? 'X' : 'MessageSquare',editing ? '收起批注' : '添加批注')}
       <div class="grow"></div>
       ${gateActionsHtml(gate, true)}
     </div></div>`
 }
 function syncDecisionButtons() {
+  if (!current) return
   document.querySelectorAll('[data-gate-comment]').forEach(el => {
     el.disabled = !!current.gates.find(g => g.id === el.dataset.gateComment)?.sending
   })
@@ -6046,6 +5991,7 @@ function sidePanel() {
   const el = $('#right')
   const previous = el.querySelector('.inner')
   if (previous) previous.ownerThread.drawerScroll[previous.dataset.page] = previous.scrollTop
+  if (!current) panel = ''
   el.dataset.panel = panel
   el.hidden = $('#right-handle').hidden = !panel
   syncScrim()
@@ -6060,13 +6006,16 @@ function sidePanel() {
   let title = '审阅', body, page = 'list'
   if (members) {
     page = 'members'
-    title = '空间角色'
+    title = '角色'
     body = renderMembersDrawer()
   } else if (request?.command) {
     page = request.id
     title = '命令授权'
-    body = `<div class="command-review">${ic('ShieldAlert')}<h3>${esc(request.requester)} 请求执行命令</h3>
-      <small>${esc(projects[current.project].repo)}</small><pre>${esc(request.command)}</pre><p>${esc(request.risk)}</p></div>`
+    body = `<div class="command-review">
+      ${gateHeadHtml(request, projects[current.project].repo)}
+      <pre>${esc(request.command)}</pre>
+      <p>${esc(request.risk)}</p>
+    </div>`
   } else if (art) {
     page = [request?.id || 'doc',activeArtifactIndex,art.view || art.version,artifactViewMode].join('-')
     title = art.name
@@ -6089,37 +6038,6 @@ function sidePanel() {
 }
 
 
-/* ========== 多空间管理 ========== */
-function rememberSpace() {
-  Object.assign(space, { projects, roles, people, threads, roots, overview, current })
-}
-rememberSpace()
-function blankSpace(name) {
-  const home = conversation(-1, '空间概览', [])
-  Object.assign(home, globalDefaults, { access: '可写' })
-  return {
-    name,
-    defaults: null,
-    access: '可写',
-    projects: [],
-    people: ['Lila'],
-    roles: [role(-1, '协调空间中的任务。')],
-    threads: [],
-    roots: [],
-    overview: home,
-    current: home,
-  }
-}
-const spaces = [space, blankSpace('个人空间')]
-function switchSpace(i) {
-  rememberSpace()
-  panel = ''
-  space = spaces[i]
-  $('aside .scroll').scrollTop = 0
-  ;({ projects, roles, people, threads, roots, overview } = space)
-  openThread(space.current)
-}
-
 /* ========== 通用设置控件生成器 ========== */
 const line = (label, value = '', detail = '') =>
   `<div class="line flex"><div class="grow">${label}${detail ? `<small>${detail}</small>` : ''}</div><div class="value">${value}</div></div>`
@@ -6133,10 +6051,7 @@ const field = (label, name, value, extra = '') =>
   `<label>${label}<input name="${name}" maxlength="150" value="${esc(value)}" required ${extra}></label>`
 const options = (items, selected) =>
   items.map(([id, text]) => `<option value="${id}" ${id == selected ? 'selected' : ''}>${esc(text)}</option>`).join('')
-const modelOptions = () => models.flatMap((m, i) =>
-  m && (capabilities[i]?.provider == null || providers[capabilities[i].provider]?.enabled)
-    ? [[i, capabilities[i].source + ' · ' + m]]
-    : [])
+const modelOptions = () => models.map((m, i) => [i, capabilities[i].source + ' · ' + m])
 const modelSource = s => capabilities[s.model]?.source + ' · ' + summary(s)
 const modelSelect = (scope, s) =>
   `<select aria-label="默认模型" data-model="${scope}">${options(modelOptions(), s.model)}</select>`
@@ -6160,7 +6075,7 @@ function reasoning(scope, s) {
   )
 }
 
-/* ========== 空间设置（主面板内） ========== */
+/* ========== 角色与项目管理 ========== */
 function bindFilter(input, selector, accept = () => true) {
   if (!input) return
   input.oninput = () => {
@@ -6178,75 +6093,34 @@ function repoError(path, skip = -1) {
   const duplicate = projects.find((p,i) => i !== skip && p.repo === path)
   return duplicate ? '此目录已关联「'+duplicate.name+'」' : ''
 }
-function changeRepo(i) {
-  const p = projects[i]
-  formDialog('关联仓库 · ' + p.name,field('本地目录','repo',p.repo) +
-    '<small>保留对话，切换代码改动与仓库技能来源。原型仅检查路径格式和重复关联。</small>', v => {
-    const path = normalizeRepo(v.repo)
-    const error = repoError(path,i)
-    if (error) return error
-    if (p.repo === path) return
-    const group = [roots[i],...threads.filter(t => t.project === i)]
-    if (group.some(t => pendingGates(t).length || t.running || t.queue.length))
-      return '请先处理该项目的待办、运行任务和队列，以免审批指向其他目录。'
-    Object.assign(p,{repo:path,managed:false,branch:'main',diffFiles:[]})
-    group.forEach(t => {
-      t.diffFiles = p.diffFiles
-      t.openDiffs.clear()
-      t.topicPaths = []
-      t.topicOnly = t.reviewWorkspace = false
-    })
-    render()
-    if (prefs.open) paintPrefs('已更新仓库关联')
-  })
-}
 function removeProject(i) {
   const group = threads.filter(t => t.project === i)
   const p = projects[i]
-  formDialog('移除「'+p.name+'」？',`<p>从本空间移除主群聊和 ${group.length} 个话题（含归档及草稿）。不会删除磁盘上的文件。</p>`, () => {
+  formDialog('移除「'+p.name+'」？',`<p>从工作台移除主群聊和 ${group.length} 个话题（含归档及草稿）。不会删除磁盘上的文件。</p>`, () => {
     if ([roots[i],...group].some(t => pendingGates(t).length || t.queue.length || t.running))
       return '请先处理待办并结束运行和排队任务。'
-    if (current.project === i) { current = overview; panel = '' }
+    const removedCurrent = current?.project === i
     projects.splice(i,1)
     roots.splice(i,1)
     threads = threads.filter(t => t.project !== i)
     for (const t of [...roots,...threads]) if (t.project > i) t.project--
-    rememberSpace()
+    if (removedCurrent) { current = roots[Math.min(i, roots.length - 1)] || null; panel = '' }
     render()
     if (prefs.open) paintPrefs('已移除项目 ' + p.name)
   },'移除项目')
 }
 
-function spaceGeneralPage() {
-  const editor = space.defaults
-  const followers = spaceRoleIds().filter(i => roles[i].model === -1).map(i => people[i])
-  const selectedModel = editor ? editor.model : -1
-  return block(
-    line('空间名称', btn('renameSpace', esc(space.name) + ic('Pencil', 'xs'), '重命名空间', 'outline')) +
-    line('新话题权限', segment('defaultAccess', ['只读', '可写'], space.access === '可写' ? 1 : 0), '仅用于新建话题，已有对话保留原权限。'),
-  ) + block(
-    line(
-      '空间默认模型',
-      `<select aria-label="空间默认模型" data-model="space">${options([[-1, '跟随全局默认（' + modelSource(globalDefaults) + '）'], ...modelOptions()], selectedModel)}</select>`,
-      editor ? '已为此空间单独指定默认模型' : '当前跟随全局默认配置',
-    ) +
-    (editor ? reasoning('space', editor) : '') +
-    line('跟随默认模型的角色', '', esc(followers.join('、') || '无') + ' · 后续轮次生效'),
-  )
-}
-
-function spaceRolesPage() {
-  const editor = space.defaults
-  const count = spaceRoleIds().length
-  return subhead('空间角色', 'addRole', '创建角色') +
-    '<p class="scope-note">本空间所有项目与话题均可直接 @ 这些角色。实际执行权限取角色上限与输入区权限的较严者。</p>' +
+function rolesPage() {
+  const count = roleIds().length
+  return subhead('角色', 'addRole', '创建角色') +
+    '<p class="scope-note">所有项目与话题共用这些角色。输入 @ 可切换本轮响应者，实际执行权限取角色上限与输入区权限的较严者。</p>' +
     (count > 5 ? '<input type="search" class="filter-list" id="space-filter" aria-label="筛选角色" placeholder="输入名称或职责筛选">' : '') +
     block(
       roles
         .map((r, i) =>
           r
             ? line(
-                `<div class="flex">${bot(i)}<div class="grow"><div class="flex" style="gap:6px"><span>${esc(people[i])}</span>${i === 0 ? '<span class="badge">默认主协调</span>' : ''}<span class="badge">${esc(r.access || '可写')}</span></div><small>${esc((r.model === -1 ? (editor ? '空间默认' : '全局默认') : '单独指定')+' · '+modelSource(r.model === -1 ? effectiveDefault() : r))}</small><small class="truncate" title="${esc(r.prompt)}">${esc(r.prompt || '未填写职责')}</small></div></div>`,
+                `<div class="flex">${bot(i)}<div class="grow"><div class="flex" style="gap:6px"><span>${esc(people[i])}</span>${i === 0 ? '<span class="badge">默认主协调</span>' : ''}<span class="badge">${esc(r.access || '可写')}</span></div><small>${esc((r.model === -1 ? '全局默认' : '单独指定')+' · '+modelSource(r.model === -1 ? globalDefaults : r))}</small><small class="truncate" title="${esc(r.prompt)}">${esc(r.prompt || '未填写职责')}</small></div></div>`,
                 btn('role:' + i, '编辑', '编辑 ' + people[i], 'outline'),
               )
             : '',
@@ -6256,8 +6130,8 @@ function spaceRolesPage() {
     '<small class="no-hits" hidden>没有匹配项</small>'
 }
 
-function spaceProjectsPage() {
-  const archivedCount = threads.filter(t => t.archived).length
+function projectsPage() {
+  const archived = threads.filter(t => t.archived)
   return subhead('项目', 'addProject', '新建项目') +
     (projects.length > 5 ? '<input type="search" class="filter-list" id="space-filter" aria-label="筛选项目" placeholder="输入项目名或路径筛选">' : '') +
     block(
@@ -6265,8 +6139,8 @@ function spaceProjectsPage() {
         ? projects
             .map((p, i) =>
               line(
-                `<div class="flex">${ic('Folder')}<div class="grow">${esc(p.name)}<small class="mono">${p.repo ? esc(p.repo) + (p.branch ? ' · ' + esc(p.branch) : '') : '无仓库项目'}</small></div></div>`,
-                btn('changeRepo:' + i, p.repo ? '改仓库' : '关联仓库', '更改 ' + p.name + ' 仓库') +
+                `<div class="flex">${ic('Folder')}<div class="grow">${esc(p.name)}<small class="mono">${esc(p.repo)}${p.branch ? ' · ' + esc(p.branch) : ''}</small></div></div>`,
+                btn('showRepo:' + i, '打开目录', '在访达中显示 ' + p.name) +
                   btn('removeProject:' + i, '移除', '移除 ' + p.name, 'decline') +
                   btn('project:' + i, '打开', '打开 ' + p.name, 'outline'),
               ),
@@ -6277,15 +6151,21 @@ function spaceProjectsPage() {
     '<small class="no-hits" hidden>没有匹配项</small>' +
     '<h3>已归档话题</h3>' +
     block(
-      line(
-        '已归档话题',
-        btn('archive', archivedCount ? `查看 (${archivedCount})` : '查看', '查看已归档话题', 'outline'),
-        archivedCount ? `当前空间共有 ${archivedCount} 个已归档话题，仍可在 ⌘K 中勾选搜索。` : '当前空间暂无已归档话题。',
-      ),
+      archived.length
+        ? archived
+            .map(t =>
+              line(
+                esc(t.title),
+                btn('recover:' + threads.indexOf(t), '恢复', '恢复话题 ' + t.title, 'outline'),
+                `${esc(projects[t.project]?.name || '')} · 归档于 ${esc(t.archiveDate || '今天')}`,
+              ),
+            )
+            .join('')
+        : line('暂无已归档话题', '', '已完成且无待办的子话题可随时归档收纳。'),
     )
 }
 
-/* ========== 统一设置弹窗（当前空间 + 全局 + 内部推入子视图，无模态叠模态） ========== */
+/* ========== 统一设置弹窗（平铺核心分组 + 内部推入子视图，无模态叠模态） ========== */
 const block = (content) => `<div class="block">${content}</div>`
 const subhead = (name, action, title) =>
   `<div class="subhead"><h3>${name}</h3>${btn(action, title, title, 'outline')}</div>`
@@ -6319,14 +6199,8 @@ function paintPrefs(note = '', reset = false) {
     bodyHtml = currentSec[2]()
   }
 
-  const navItems = (group) =>
-    prefSections
-      .map(([i, s, , g], n) => (g === group ? nav('prefSec:' + n, i, s, n === prefIndex) : ''))
-      .join('')
-
   prefs.innerHTML = `<nav aria-label="设置"><h2>设置</h2>
-      <div class="nav-group">当前空间<span class="truncate">${esc(space.name)}</span></div>${navItems('space')}
-      <div class="nav-group">全局</div>${navItems('global')}
+      ${prefSections.map(([i, s], n) => nav('prefSec:' + n, i, s, n === prefIndex)).join('')}
     </nav>
     <section class="content">
       <header class="flex">${headHtml}${iconBtn('closePrefs', 'X', '关闭设置')}</header>
@@ -6347,11 +6221,13 @@ function paintPrefs(note = '', reset = false) {
 }
 
 function modelsAgentsPage() {
+  const followers = roleIds().filter(i => roles[i].model === -1).map(i => people[i])
   return (
     '<h3>全局默认模型</h3>' +
     block(
-      line('默认模型', modelSelect('default', globalDefaults), '未单独指定模型的空间和角色将使用此配置') +
-        reasoning('default', globalDefaults),
+      line('默认模型', modelSelect('default', globalDefaults), '未单独指定模型的角色将使用此配置') +
+        reasoning('default', globalDefaults) +
+        line('跟随默认模型的角色', '', esc(followers.join('、') || '无') + ' · 后续轮次生效'),
     ) +
     subhead('本地命令行 Agent', 'detect', '重新检测') +
     block(
@@ -6360,30 +6236,29 @@ function modelsAgentsPage() {
           line(
             `<div class="flex"><span class="dot ${a.available && !simulateNoModel ? 'ok' : 'err'}"></span><span>${esc(a.name)}</span>${a.version ? `<span class="badge mono">v${esc(a.version)}</span>` : ''}</div>`,
             (simulateNoModel ? btn('detect','重新登录','模拟重新登录') : '') + btn('prefAgent:' + i, '编辑路径', '编辑 ' + a.name + ' 路径', 'outline'),
-            `${esc(a.path)}<br>${!a.available ? '未安装' : simulateNoModel ? '已安装 · 未登录 · 无可用模型' : '已安装 · 已登录 · '+capabilities.filter(c => c.source === a.name && c.provider == null).length+' 个可用模型'} · ${detected}`,
+            `${esc(a.path)}<br>${!a.available ? '未安装' : simulateNoModel ? '已安装 · 未登录 · 无可用模型' : '已安装 · 已登录 · '+capabilities.filter(c => c.source === a.name).length+' 个可用模型'} · ${detected}`,
           ),
         )
         .join(''),
-    ) +
-    subhead('自定义 API 服务商', 'prefProvider:new', '添加服务商') +
-    block(
-      providers.some(Boolean)
-        ? providers
-            .map((p, idx) =>
-              p
-                ? line(
-                    `<div class="flex"><span class="dot ${p.enabled ? 'ok' : ''}"></span><span>${esc(p.name)}</span><span class="badge">${esc(p.type)}</span>${p.enabled ? '' : '<span class="badge">已停用</span>'}</div>`,
-                    switchBtn('toggleProvider:' + idx, (p.enabled ? '停用 ' : '启用 ') + p.name, !!p.enabled) +
-                      btn('probe:' + idx, '连通测试', '测试 ' + p.name) +
-                      btn('prefProvider:' + idx, '编辑', '编辑 ' + p.name, 'outline'),
-                    `${esc(p.model)} · ${esc(p.url)}${p.tested ? ' · ' + esc(p.tested) : ''}`,
-                  )
-                : '',
-            )
-            .join('')
-        : line('暂无自定义服务商', '', '可接入 OpenAI、Gemini、Anthropic 或 DeepSeek 等兼容接口'),
     )
   )
+}
+
+function quotaCard(q) {
+  return `<div class="quota-card">
+    <div class="flex" style="justify-content:space-between"><strong>${esc(q.name)}</strong><small>${esc(q.plan)}</small></div>
+    ${q.buckets
+      .map(
+        (b) => `<div class="quota-bucket">
+          <div class="flex" style="justify-content:space-between">
+            <small>${esc(b.label)} · ${esc(b.reset)}</small>
+            <strong style="font-size:12.5px;${b.pct < 20 ? 'color:var(--warning-fg)' : ''}">${b.pct}%</strong>
+          </div>
+          <div class="progress ${b.pct < 20 ? 'low' : ''}"><span style="width:${b.pct}%"></span></div>
+        </div>`,
+      )
+      .join('')}
+  </div>`
 }
 
 function usagePage() {
@@ -6400,53 +6275,36 @@ function usagePage() {
     `<small>按模型统计 · GPT-5.4 ${[16,95,410][period]} 轮　Gemini 3 Pro ${[5,22,120][period]} 轮　Claude Sonnet ${[3,16,95][period]} 轮</small>` +
     subhead('当前订阅额度', 'refresh', coreOffline ? '重试' : '刷新额度') +
     `<small class="scope-note">${coreOffline ? '离线 · 缓存可能过期' : '示例快照'} · ${lastRefresh} 更新</small>` +
-    quotaData
-      .map(
-        (q) => `<div class="quota-card">
-          <div class="flex" style="justify-content:space-between"><strong>${esc(q.name)}</strong><small>${esc(q.plan)}</small></div>
-          ${q.buckets
-            .map(
-              (b) => `<div class="quota-bucket">
-                <div class="flex" style="justify-content:space-between">
-                  <small>${esc(b.label)} · ${esc(b.reset)}</small>
-                  <strong style="font-size:12.5px;${b.pct < 20 ? 'color:var(--warning-fg)' : ''}">${b.pct}%</strong>
-                </div>
-                <div class="progress ${b.pct < 20 ? 'low' : ''}"><span style="width:${b.pct}%"></span></div>
-              </div>`,
-            )
-            .join('')}
-        </div>`,
-      )
-      .join('')
+    quotaData.map(quotaCard).join('')
   )
 }
 
 // 仓库级优先于全局与内置。所有调用入口共用相同的解析顺序。
 function effectiveSkill(s) {
-  const repo = projects[current.project]?.repo
+  const repo = current ? projects[current.project]?.repo : undefined
   const variants = skills.filter(x => x.name === s.name)
   return (repo && variants.find(x => x.repo === repo)) ||
     variants.find(x => x.scope === '全局') || variants.find(x => x.scope === '内置')
 }
 const skillActive = s => effectiveSkill(s) === s
 function skillPage() {
-  const repo = projects[current.project]?.repo
-  const canInsert = current !== overview && !current.archived
+  const repo = current ? projects[current.project]?.repo : undefined
+  const canInsert = !!current
   const list = skills.map((s,i) => {
     const active = skillActive(s)
-    const path = s.repo ? s.repo + '/.agents/skills/' + s.name : ''
-    const reason = active ? '' : s.repo ? '仅在对应仓库生效' : '已被'+effectiveSkill(s).scope+'覆盖'
+    const path = s.repo ? s.repo + '/.agents/skills/' + s.name : s.scope === '全局' ? '~/.agents/skills/' + s.name : ''
+    const reason = active ? '' : s.repo ? '仅在对应目录生效' : '已被'+effectiveSkill(s).scope+'覆盖'
     const insertBtn = active
       ? (canInsert
           ? btn('useSkill:'+i,'插入','插入 /'+s.name,'outline')
-          : `<button type="button" class="outline" disabled title="${current === overview ? '请先进入项目或话题后再使用技能' : '已归档话题不可插入技能'}">插入</button>`)
+          : `<button type="button" class="outline" disabled title="请先新建或打开一个项目后再使用技能">插入</button>`)
       : `<small>${esc(reason)}</small>`
     return line(`<span class="mono">/${esc(s.name)}</span> <span class="badge" data-scope="${s.scope}">${s.scope}</span>`,
-      btn('prefSkill:'+i,s.scope === '内置' ? '查看' : '编辑','查看 '+s.name) + insertBtn,
+      btn('viewSkill:'+i,'查看','查看 '+s.name) + insertBtn,
       esc(s.desc) + (path ? `<small class="mono">${esc(path)}</small>` : ''))
   }).join('')
-  return subhead('编排技能','prefSkill:new','新建技能') +
-    `<p class="scope-note">当前上下文：${esc(projects[current.project]?.name || space.name)} · ${esc(repo || '未关联仓库')}</p>
+  return subhead('编排技能','openSkillDir','打开技能目录') +
+    `<p class="scope-note">当前项目：${esc((current && projects[current.project]?.name) || '未选择')} · ${esc(repo || '—')} · 仓库级优先于全局与内置，修改 SKILL.md 请使用编辑器打开。</p>
     <div class="review-tools"><input class="filter-list grow" id="skill-query" type="search" placeholder="搜索技能" aria-label="搜索技能">
     <select id="skill-scope" aria-label="技能来源">${options(['全部来源','仓库级','全局','内置'].map(x => [x,x]))}</select></div>
     <div class="block skill-list">${list}<p class="no-hits" hidden>没有匹配项</p></div>` +
@@ -6458,7 +6316,7 @@ function skillPage() {
     `<details class="tools-list"><summary>查看内置协作能力</summary>${mcpCapabilities.map(([desc, id]) => `<p>${esc(desc)} <small class="mono">${esc(id)}</small></p>`).join('')}</details>`)
 }
 
-// 返回、切组、Esc、点遮罩和关闭共用同一处未保存提示，密钥不离开表单。
+// 返回、切组、Esc、点遮罩和关闭共用同一处未保存提示。
 function confirmLeave(action) {
   if (!prefSub?.dirty) return false
   const form = $('#pref-sub-form')
@@ -6470,45 +6328,6 @@ function confirmLeave(action) {
   form.querySelector('[data-act="keepEdit"]').focus()
   return true
 }
-function providerError(v,old) {
-  let url
-  try { url = new URL(v.url) } catch { return '地址格式不正确' }
-  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-    return '请填写不含凭据或查询参数的 HTTP 或 HTTPS 地址'
-  if (url.hostname.endsWith('.invalid')) return '地址不可达，请检查主机名'
-  if ((!old && !v.key?.trim()) || v.key?.trim() === 'invalid') return '鉴权失败，请检查测试密钥'
-  if (!v.model.trim() || v.model.trim() === 'missing') return '模型不可用，请核对模型 ID'
-  if (!v.name.trim()) return '请填写显示名称'
-  return ''
-}
-function providerRefs(id) {
-  const refs = []
-  const add = (label,target) => {
-    if (target && target.model === id) refs.push({label,target})
-  }
-  add('全局默认',globalDefaults)
-  for (const s of spaces) {
-    add(s.name+' · 空间默认',s.defaults)
-    if (!s.defaults) add(s.name+' · 上次覆盖',s.savedDefaults)
-    s.roles.forEach((r,i) => add(s.name+' · '+s.people[i],r))
-  }
-  return refs
-}
-function confirmRemoval(kind,i) {
-  const form = $('#pref-sub-form')
-  form.querySelector('.remove-note')?.remove()
-  const item = kind === 'Provider' ? providers[i] : skills[i]
-  const refs = kind === 'Provider' ? providerRefs(item.modelId) : []
-  const impact = refs.length
-    ? `<p>以下配置将改用所选模型</p><ul>${refs.map(r => `<li>${esc(r.label)}</li>`).join('')}</ul>
-      <label>替换模型<select id="rebind">${options([['','请选择…'],...modelOptions().filter(([id]) => id !== item.modelId)],'')}</select></label>`
-    : kind === 'Provider' ? '无直接模型引用。历史消息保留原模型信息。' : esc(item.repo || item.scope)+' · 后续调用将重新匹配同名技能。'
-  form.insertAdjacentHTML('beforeend',`<div class="remove-note"><b>确认移除 ${esc(item.name)}？</b><div>${impact}</div>
-    <div class="review-tools">${btn('cancelRemove','取消','取消移除','outline')}
-      ${btn('confirm'+kind+':'+i,'确认移除','确认移除','danger-btn')}</div></div>`)
-  form.querySelector('.remove-note button').focus()
-}
-
 
 const dataDir = '~/Library/Application Support/lila-code'
 function appearancePage() {
@@ -6522,7 +6341,8 @@ function appearancePage() {
             .map((s, i) => btn('theme:' + themes[i], s, s, theme === themes[i] ? 'active' : ''))
             .join('') +
           '</div>',
-      ),
+      ) +
+      line('新话题默认权限', segment('defaultAccess', ['只读', '可写'], defaultAccess === '可写' ? 1 : 0), '仅用于新建话题，已有对话保留原权限。'),
     ) +
     block(
       line(
@@ -6534,7 +6354,7 @@ function appearancePage() {
     '<h3>快捷键</h3>' +
     block(
       [
-        ['新话题', '⌘N'],
+        ['新建子话题', '⌘N'],
         ['命令面板 / 搜索', '⌘K'],
         ['查找当前对话', '⌘F'],
         ['运行中立即补充', '⌘↵'],
@@ -6564,27 +6384,6 @@ function renderPrefSub(sub) {
       </form>`,
     }
   }
-  if (sub.type === 'provider') {
-    const old = sub.id === 'new' ? null : providers[sub.id]
-    const types = ['OpenAI', 'Gemini', 'Anthropic', 'DeepSeek', 'OpenAI 兼容']
-    return {
-      title: old ? `编辑 ${old.name}` : '添加 API 服务商',
-      html: `<form class="editor" id="pref-sub-form">
-        <label>接口类型<select name="type">${options(types.map((t) => [t, t]), old?.type)}</select></label>
-        ${field('显示名称', 'name', old?.name || '')}
-        ${field('接口地址', 'url', old?.url || '', 'type="url" placeholder="https://api.example.com/v1"')}
-        ${field('默认模型 ID', 'model', old?.model || '')}
-        <label>测试密钥<input name="key" type="password" autocomplete="new-password" ${old ? 'placeholder="留空保留原密钥"' : 'required placeholder="仅输入测试值"'}></label>
-        <small>本地模拟，不保存密钥或发送请求。用 invalid 测试鉴权失败，用 missing 测试模型不可用。</small>
-        <div class="review-tools">${btn('testProvider','测试当前配置','模拟连通测试','outline')}<small id="test-result" role="status"></small></div>
-        <div class="error" role="alert"></div>
-        <div class="flex" style="justify-content:space-between;margin-top:16px">
-          <div>${old ? btn('removeProvider:' + sub.id, '移除服务商', '移除服务商', 'danger-btn') : ''}</div>
-          <div class="flex">${btn('prefBack', '取消', '取消')}<button class="solid">保存</button></div>
-        </div>
-      </form>`,
-    }
-  }
   if (sub.type === 'role') {
     const create = sub.id === 'new'
     const index = create ? roles.length : sub.id
@@ -6593,9 +6392,9 @@ function renderPrefSub(sub) {
     return {
       title: create ? '创建角色' : `编辑角色 · ${people[index]}`,
       html: `<form class="editor" id="pref-sub-form">
-        <small>本空间所有项目共用，修改从下一轮开始生效。实际执行权限取角色上限与输入区权限的较严者。</small>
+        <small>所有项目共用，修改从下一轮开始生效。实际执行权限取角色上限与输入区权限的较严者。</small>
         ${field('角色名称', 'name', draft.name)}
-        <label>模型<select name="model">${options([[-1, '跟随默认模型（' + modelSource(effectiveDefault()) + '）'], ...modelOptions()], draft.model)}</select></label>
+        <label>模型<select name="model">${options([[-1, '跟随全局默认（' + modelSource(globalDefaults) + '）'], ...modelOptions()], draft.model)}</select></label>
         <div id="pref-role-detail">
           ${cap?.efforts.length ? `<label>推理强度<select name="effort">${options(cap.efforts.map(v => [v, v]), draft.effort)}</select></label>` : ''}
           ${cap?.fast ? `<label class="inline"><input name="fast" type="checkbox" ${draft.fast ? 'checked' : ''}>快速模式</label>` : ''}
@@ -6610,41 +6409,13 @@ function renderPrefSub(sub) {
       </form>`,
     }
   }
-  if (sub.type === 'skill') {
-    const s = sub.id === 'new' ? null : skills[sub.id]
-    const builtin = s?.scope === '内置'
-    const copyActions = [
-      projects[current.project]?.repo && s && !s.repo ? btn('copyToRepo:'+sub.id,'复制到当前仓库','复制到当前仓库','outline') : '',
-      s?.repo ? btn('copyToGlobal:'+sub.id,'复制到全局','复制到全局','outline') : '',
-    ].filter(Boolean).join('')
-    return {
-      title: s ? (builtin ? `内置技能 · ${s.name}` : `编辑技能 · ${s.name}`) : '新建全局技能',
-      html: `<form class="editor" id="pref-sub-form">
-        ${field('技能标识（用于 / 触发）', 'name', s?.name || '', builtin ? 'readonly' : 'placeholder="例如 code-audit"')}
-        ${field('简短说明', 'desc', s?.desc || '', builtin ? 'readonly' : '')}
-        <label>技能指令（SKILL.md 正文）<textarea name="text" required ${builtin ? 'readonly' : ''}>${esc(s?.text || '')}</textarea></label>
-        ${copyActions ? `<div class="sub-actions">${copyActions}</div>` : ''}
-        <div class="ok-note" role="status"></div>
-        <div class="error" role="alert"></div>
-        <div class="flex" style="justify-content:space-between;margin-top:16px">
-          <div>${s && !builtin ? btn('removeSkill:' + sub.id, '删除技能', '删除技能', 'danger-btn') : ''}</div>
-          <div class="flex">${btn('prefBack', '取消', '取消')}<button class="solid">${builtin ? '复制到全局自定义' : '保存技能'}</button></div>
-        </div>
-      </form>`,
-    }
-  }
   return { title: '', html: '' }
 }
 
 function bindPrefSubForm(sub) {
   const form = $('#pref-sub-form')
   if (!form) return
-  form.oninput = e => {
-    if (e.target.id === 'rebind') return
-    sub.dirty = true
-    form.querySelector('.remove-note')?.remove()
-    if ($('#test-result')) $('#test-result').textContent = ''
-  }
+  form.oninput = () => { sub.dirty = true }
   if (sub.type === 'role') {
     form.elements.model.onchange = (e) => {
       sub.draft.model = Number(e.target.value)
@@ -6688,47 +6459,6 @@ function bindPrefSubForm(sub) {
       prefSub = null
       render()
       paintPrefs('已更新可执行路径')
-      return
-    }
-    if (sub.type === 'provider') {
-      const isNew = sub.id === 'new'
-      const idx = isNew ? providers.length : sub.id
-      const error = providerError(v,providers[idx])
-      if (error) { errEl.textContent = error; return }
-      if (providers.some((p,i) => i !== idx && p?.name === v.name) || agents.some(a => a.name === v.name)) {
-        errEl.textContent = '请使用不同的服务商名称'
-        return
-      }
-      const modelId = providers[idx]?.modelId ?? models.length
-      delete v.key
-      providers[idx] = { ...v, id:idx, modelId, enabled:true, tested:'已保存' }
-      models[modelId] = v.model
-      capabilities[modelId] = {source:v.name,provider:idx,efforts:[]}
-      simulateNoModel = false
-      prefSub = null
-      render()
-      paintPrefs('已保存 API 服务商')
-      return
-    }
-    if (sub.type === 'skill') {
-      const old = sub.id === 'new' ? null : skills[sub.id]
-      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(v.name)) { errEl.textContent = '请使用字母、数字、短横线或下划线'; return }
-      if (old?.scope !== '内置' && skills.some(s => s !== old && s.scope === (old?.scope || '全局') && s.repo === old?.repo && s.name === v.name)) {
-        errEl.textContent = '同一来源下已有此名称'
-        return
-      }
-      if (old?.scope === '内置') {
-        let name = old.name + '-custom'
-        while (skills.some((item) => item.name === name)) name += '-2'
-        skills.push({ name, scope: '全局', desc: old.desc, text: old.text })
-      } else if (old) {
-        skills[sub.id] = { ...old, name: v.name, desc: v.desc, text: v.text }
-      } else {
-        skills.push({ name: v.name, scope: '全局', desc: v.desc, text: v.text })
-      }
-      prefSub = null
-      render()
-      paintPrefs('已保存技能')
     }
   }
 }
@@ -6821,27 +6551,28 @@ function nameDialog(titleText, placeholder, initial, done) {
   }
 }
 
-/* 新建项目弹窗（支持区分本地仓库与无仓库项目） */
-function projectDialog() {
-  let mode = 0 // 0 本地代码仓库, 1 无仓库项目
+/* 新建项目弹窗（统一本地目录与新建托管目录，避免两套平行概念） */
+function projectDialog(initialMode = 0) {
+  let mode = initialMode ? 1 : 0 // 0 打开本地目录, 1 新建空白项目
   function draw() {
     dialog(
       '新建项目',
       `<div class="segment flex" style="margin-bottom:14px">
-        ${btn('projMode:0', '打开代码仓库', '打开本地代码仓库', mode === 0 ? 'active grow' : 'grow')}
-        ${btn('projMode:1', '创建无仓库项目', '创建无仓库项目', mode === 1 ? 'active grow' : 'grow')}
+        ${btn('projMode:0', '打开本地目录', '打开已有本地目录或代码仓库', mode === 0 ? 'active grow' : 'grow')}
+        ${btn('projMode:1', '新建空白项目', '在本地数据目录自动新建空白文件夹', mode === 1 ? 'active grow' : 'grow')}
       </div>
       <form class="editor" id="new-proj-form">
         ${
           mode === 0
-            ? `<label>本地仓库路径
+            ? `<label>本地目录路径
                 <div class="flex">
                   <input name="repo" value="~/codes/new-service" required placeholder="~/codes/my-repo">
                   ${btn('pickRepo', '选择…', '选择本地目录', 'outline')}
                 </div>
               </label>
               ${field('项目名称', 'name', 'new-service')}`
-            : field('项目名称', 'name', '', 'placeholder="例如 产品调研、设计笔记"')
+            : field('项目名称', 'name', '', 'placeholder="例如 产品调研、设计笔记"') +
+              `<small>将在 <span class="mono">${dataDir}/projects/</span> 下创建独立目录，Agent 可直接读写文件。</small>`
         }
         <div class="error" role="alert"></div>
         <div class="footbar flex">${btn('close', '取消', '取消')}<button class="solid">创建项目</button></div>
@@ -6853,22 +6584,24 @@ function projectDialog() {
       const v = Object.fromEntries(new FormData(form))
       const name = (v.name || '').trim()
       if (!name) return
-      if (!mode) {
-        v.repo = normalizeRepo(v.repo)
-        const error = repoError(v.repo)
+      let dir
+      if (mode === 0) {
+        dir = normalizeRepo(v.repo)
+        const error = repoError(dir)
         if (error) {
-          const duplicate = projects.findIndex(p => p.repo && p.repo === v.repo)
+          const duplicate = projects.findIndex(p => p.repo === dir)
           form.querySelector('.error').innerHTML = esc(error) + (duplicate < 0 ? '' : btn('project:'+duplicate,'打开项目','打开已有项目'))
           return
         }
+      } else {
+        const slug = name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-|-$/g, '') || 'project-' + (projects.length + 1)
+        dir = `${dataDir}/projects/${slug}`
       }
       const idx = projects.length
       projects.push({
         name,
-        repo: mode === 0 ? v.repo.trim() : '',
+        repo: dir,
         branch: mode === 0 ? 'main' : '',
-        managed: mode === 1,
-        expanded: true,
       })
       roots.push(conversation(idx, name + ' · 主群聊', [], { isPrimary: true }))
       modal.close()
@@ -6894,8 +6627,8 @@ function roleEditor(index) {
   const draft = { ...(roles[index] || role(-1, '', '可写')) }
   const form = formDialog(
     create ? '创建角色' : '编辑角色',
-    '<small>本空间所有项目共用，修改从下一轮开始生效。实际执行权限取角色上限与输入区权限的较严者。</small>' + field('角色名称', 'name', people[index] || '') +
-      `<label>模型<select name="model">${options([[-1, '跟随默认模型'], ...modelOptions()], draft.model)}</select></label><div id="role-detail"></div>
+    '<small>所有项目共用，修改从下一轮开始生效。实际执行权限取角色上限与输入区权限的较严者。</small>' + field('角色名称', 'name', people[index] || '') +
+      `<label>模型<select name="model">${options([[-1, '跟随全局默认'], ...modelOptions()], draft.model)}</select></label><div id="role-detail"></div>
       <label>权限上限<select name="access">${options([['只读', '只读（仅读取与审查）'], ['可写', '可写（允许修改工作区）']], draft.access || '可写')}</select></label>
       <label>预设提示词<textarea name="prompt" placeholder="角色职责">${esc(draft.prompt)}</textarea></label>` +
       (!create && index ? btn('removeRole:' + index, '移除角色', '移除角色', 'danger-btn') : ''),
@@ -6923,7 +6656,7 @@ function roleEditor(index) {
   detail()
 }
 
-/* 命令面板 ⌘K（修复空项目分组错位，支持关键词高亮 + 待审批与技能直达） */
+/* 命令面板 ⌘K（支持关键词高亮 + 待处理与技能直达） */
 function highlightMatch(text, q) {
   const safe = esc(text)
   if (!q) return safe
@@ -6935,23 +6668,33 @@ function highlightMatch(text, q) {
 function search() {
   const groups = [
     {
-      label: '待处理审批',
-      items: allPendingGates().map(({ conv, gate }) => ({
-        act: 'jumpGate:' + convPath(conv) + ':' + gate.id,
-        icon: gate.kind === 'permission_approval' ? 'ShieldAlert' : 'AlertTriangle',
-        title: gate.title,
-        tail: conv.title,
-        badge: '待审批',
-      })),
+      label: '待处理',
+      items: [
+        ...allPendingGates().map(({ conv, gate }) => ({
+          act: 'jumpGate:' + convPath(conv) + ':' + gate.id,
+          icon: gate.kind === 'permission_approval' ? 'ShieldAlert' : 'AlertTriangle',
+          title: gate.title,
+          tail: conv.title,
+          badge: '待审批',
+        })),
+        ...failedTopics().map((t) => ({
+          act: 'jumpFail:' + convPath(t),
+          icon: 'AlertTriangle',
+          title: t.failure?.message || '执行失败',
+          tail: t.title,
+          badge: '失败',
+          badgeCls: 'err',
+        })),
+      ],
     },
     {
       label: '快捷操作',
       items: [
-        { act: 'new', icon: 'Plus', title: '新建独立话题', tail: '⌘N' },
-        ...(current !== overview ? [{ act: 'review', icon: 'FileText', title: '打开审阅面板', tail: '⌘I' }] : []),
+        { act: 'new', icon: 'Plus', title: '新建子话题', tail: '⌘N' },
+        ...(current ? [{ act: 'review', icon: 'FileText', title: '打开审阅面板', tail: '⌘I' }] : []),
         ...(hasTaskSummary(current) ? [{ act: 'showTask',icon:'Layers',title:'任务摘要',tail:'当前对话' }] : []),
         { act: 'sidebar', icon: 'PanelLeft', title: '展开 / 收起侧栏', tail: '⌘B' },
-        { act: 'overview', icon: 'LayoutGrid', title: '空间概览', tail: '' },
+        { act: 'addProject', icon: 'Folder', title: '新建项目', tail: '' },
       ],
     },
     {
@@ -6967,9 +6710,9 @@ function search() {
       label: '项目',
       items: projects.map((p, i) => ({
         act: 'project:' + i,
-        icon: 'Folder',
+        icon: 'Users',
         title: p.name,
-        tail: p.branch || '无仓库',
+        tail: p.branch || '目录',
       })),
     },
     {
@@ -6985,11 +6728,11 @@ function search() {
     },
     {
       label: '设置',
-      items: prefSections.map(([i, t, , g], n) => ({
+      items: prefSections.map(([i, t], n) => ({
         act: 'prefSec:' + n,
         icon: i,
         title: t,
-        tail: g === 'space' ? space.name : '全局',
+        tail: '设置',
       })),
     },
   ]
@@ -6998,7 +6741,7 @@ function search() {
     '',
     '<label class="flex">' +
       ic('Search') +
-      '<input type="search" placeholder="搜索消息、话题、项目、技能或审批…" aria-label="搜索或执行命令"></label><div class="search-options"><label><input type="checkbox" id="include-archive"> 包含归档消息</label></div><div class="results"></div>',
+      '<input type="search" placeholder="搜索消息、话题、项目、技能或待处理…" aria-label="搜索或执行命令"></label><div class="results"></div>',
     'search',
   )
   const query = modal.querySelector('input'),
@@ -7011,21 +6754,20 @@ function search() {
     opts.forEach((b, i) => b.classList.toggle('active', i === selected))
     opts[selected].scrollIntoView({ block: 'nearest' })
   }
-  $('#include-archive').onchange = () => query.oninput()
   query.oninput = () => {
     const q = query.value.trim().toLowerCase()
     const messages = []
     if (q) for (const t of [...roots,...threads]) {
-      if (t.archived && !$('#include-archive').checked) continue
+      if (t.archived) continue
       t.messages.forEach((m,i) => {
         const text = messageText(m)
         const pos = text.toLowerCase().indexOf(q)
         if (pos < 0) return
         messages.push({act:'locate:' + convPath(t) + ':' + i, icon:'MessageSquare',
-          title:text.slice(Math.max(0,pos-10),pos+q.length+36),tail:projects[t.project].name + ' / ' + t.title + (t.archived ? ' · 归档' : '')})
+          title:text.slice(Math.max(0,pos-10),pos+q.length+36),tail:projects[t.project].name + ' / ' + t.title})
       })
     }
-    const html = [...groups,{label:'当前空间消息',items:messages}]
+    const html = [...groups,{label:'消息记录',items:messages}]
       .map((g) => {
         const hits = g.items.filter((it) => `${it.title} ${it.tail} ${g.label}`.toLowerCase().includes(q))
         if (!hits.length) return ''
@@ -7034,7 +6776,7 @@ function search() {
           hits
             .map(
               (it) =>
-                `<button type="button" class="row" data-act="${esc(it.act)}">${ic(it.icon)}<span class="grow truncate">${highlightMatch(it.title, q)}</span>${it.badge ? `<span class="badge warn">${it.badge}</span>` : ''}${it.tail ? `<small>${esc(it.tail)}</small>` : ''}</button>`,
+                `<button type="button" class="row" data-act="${esc(it.act)}">${ic(it.icon)}<span class="grow truncate">${highlightMatch(it.title, q)}</span>${it.badge ? `<span class="badge ${it.badgeCls || 'warn'}">${it.badge}</span>` : ''}${it.tail ? `<small>${esc(it.tail)}</small>` : ''}</button>`,
             )
             .join('')
         )
@@ -7062,6 +6804,7 @@ function search() {
 }
 
 /* ========== 演示场景快速切换 ========== */
+let emptyBackup = null
 function applyScene(name) {
   coreOffline = false
   simulateNoModel = false
@@ -7069,17 +6812,30 @@ function applyScene(name) {
   if (prefs.open) prefs.close()
   if (modal.open) modal.close()
 
+  if (name === 'empty') {
+    if (!emptyBackup) emptyBackup = { projects, roots, threads }
+    projects = []
+    roots = []
+    threads = []
+    panel = ''
+    openThread(null)
+    return
+  }
+  if (emptyBackup) {
+    ;({ projects, roots, threads } = emptyBackup)
+    emptyBackup = null
+  }
+
   if (['default', 'running', 'error', 'tests', 'context', 'gate', 'parallel', 'review', 'no-model', 'offline'].includes(name)) {
-    if (space !== spaces[0]) switchSpace(0)
     const t = demoThread
     t.running = false
     t.status = idleStatus(t)
-    t.relay = t.relayFailure = t.activity = null
-    if (!threads.includes(t)) return openThread(overview)
+    t.activeRole = t.failure = t.activity = null
+    if (!threads.includes(t)) return openThread(roots[0] || null)
     if (name === 'running') startRun(t)
     if (name === 'error') {
       t.status = 'failed'
-      t.relayFailure = { roleIndex: 1, message: '桌面构建超时，工程师等待工作区进程退出已超过 30 秒。', remaining: [2] }
+      t.failure = { roleIndex: 1, message: '桌面构建超时，工程师等待工作区进程退出已超过 30 秒。' }
     }
     coreOffline = name === 'offline'
     simulateNoModel = name === 'no-model'
@@ -7102,13 +6858,7 @@ function applyScene(name) {
   }
   if (name === 'blank') {
     panel = ''
-    newTopic(Math.max(0,current.project))
-    return
-  }
-  if (name === 'overview') {
-    overviewCollapsed = false
-    panel = ''
-    openThread(overview)
+    newTopic(Math.max(0, current?.project ?? 0))
   }
 }
 
@@ -7141,8 +6891,8 @@ function setTheme(value) {
   if (prefs.open) paintPrefs()
 }
 function togglePane(name) {
-  if (current === overview) {
-    notify('请先打开一个项目')
+  if (!current) {
+    notify('请先新建或打开一个项目')
     return
   }
   if (name === 'review') current.reviewDetail = null
@@ -7164,7 +6914,7 @@ function act(action, anchor) {
     arg2 = parts[2],
     n = Number(arg)
 
-  if (prefs.open && ['closePrefs','prefBack','tab','local','prefSec'].includes(a) && confirmLeave(action)) return
+  if (prefs.open && ['closePrefs','prefBack','tab','prefSec'].includes(a) && confirmLeave(action)) return
   if (app.hidden && a !== 'hide') restore()
   const show = (html) => popup(anchor, html)
   const viewMenu = () =>
@@ -7212,42 +6962,18 @@ function act(action, anchor) {
       setTimeout(() => el?.classList.remove('located-msg'), 1400)
       break
     }
-    case 'editDraft':
-      restoreMessage(current.messages[n], 'resend')
-      break
-    case 'cancelEdit':
-      finishDraft(true)
-      focusDraft()
-      break
     case 'toggleQueue':
       current.queueOpen = !current.queueOpen
       controls()
       break
-    case 'earlier': {
-      const queue = current.queue
-      queue.splice(n - 1, 0, queue.splice(n, 1)[0])
-      controls()
-      break
-    }
-    case 'editQueued': {
-      if (current.editing) return notify('请先完成或取消当前编辑')
-      const m = current.queue.splice(n,1)[0]
-      restoreMessage(m,'queue')
-      current.editing.original = {m, n}
-      break
-    }
     case 'cancelQueued': {
       const m = current.queue.splice(n,1)[0]
-      if (!current.queue.length) current.queuePaused = false
       m.attachments.forEach(a => URL.revokeObjectURL(a.url))
       controls()
       break
     }
-    case 'resumeQueue':
-      if (canDeliver()) {
-        current.queuePaused = false
-        drainQueue(current)
-      }
+    case 'flushQueue':
+      if (canDeliver()) drainQueue(current)
       break
     case 'foldMessage':
       current.messages[n].expanded = !current.messages[n].expanded
@@ -7277,20 +7003,6 @@ function act(action, anchor) {
       else act('openRef:' + file.kind + ':' + file.name, anchor)
       break
     }
-    case 'replyMore':
-      show((current === overview ? '' : row('pinReply:' + n, 'Layers','加入任务摘要')) +
-        row('askOther:' + n,'Users','请其他角色复核'))
-      break
-    case 'pinReply': {
-      const decision = messageText(current.messages[n]).split('\n')[0]
-      const task = current.taskSummary
-      if (!task.decisions.includes(decision)) task.decisions.push(decision)
-      task.sources ||= {}
-      task.sources[task.decisions.indexOf(decision)] = {message:current.messages[n],label:people[current.messages[n].author]+' · '+now()}
-      toggleTask(true)
-      $('#task-body li:nth-child('+(task.decisions.indexOf(decision)+1)+')')?.scrollIntoView({block:'nearest'})
-      break
-    }
     case 'toggleTask':
       toggleTask(!current.taskSummary.open)
       break
@@ -7317,11 +7029,14 @@ function act(action, anchor) {
     case 'compact':
       compactContext(current)
       break
+    case 'clearContext':
+      clearContext(current)
+      break
     case 'scenes':
       show(
         row('scene:default', 'MessageSquare', '完整对话 · 从头查看') +
           row('scene:running', 'Activity', '运行中补充与排队') +
-          row('scene:error', 'ShieldAlert', '接力失败与重试') +
+          row('scene:error', 'ShieldAlert', '执行失败与重试') +
           '<hr>' +
           row('scene:no-model', 'Cpu', '无可用模型') +
           row('scene:offline', 'Wifi', '本地服务断连'),
@@ -7373,6 +7088,7 @@ function act(action, anchor) {
       setTheme(arg)
       break
     case 'select':
+      if (!current) break
       if (tab >= 0) act('back')
       input.focus()
       getSelection().selectAllChildren(input)
@@ -7383,39 +7099,14 @@ function act(action, anchor) {
       header()
       sidePanel()
       break
-    case 'space':
-      show(
-        spaces.map((s, i) => row('switchSpace:' + i, 'Layers', s.name, (spacePending(s) ? `<span class="badge warn">${spacePending(s)}</span>` : '') + (s === space ? ic('Check') : ''))).join('') +
-          '<hr>' +
-          row('local:0', 'Settings', '当前空间设置') +
-          row('createSpace', 'Plus', '新建空间…'),
-      )
-      break
-    case 'overview':
-      openThread(overview)
-      break
-    case 'toggleOverviewCard':
-      overviewCollapsed = !overviewCollapsed
-      rememberPosition()
-      messages()
-      break
-    case 'toggleProject':
-      projects[n].expanded = !projects[n].expanded
-      sidebar()
-      $(`[data-act="toggleProject:${n}"]`)?.focus({ preventScroll: true })
-      break
     case 'project':
       if (prefs.open) { prefs.close(); prefSub = null }
       openThread(roots[n])
       break
     case 'projectMenu':
-      show(row('new:' + n, 'Plus', '新建话题') + row('renameProject:' + n, 'Pencil', '重命名项目…') +
-        row('changeRepo:'+n, 'Folder', projects[n].repo ? '重新关联仓库…' : '关联仓库…') +
-        (projects[n].repo ? row('showRepo:'+n,'ExternalLink','在访达中显示') : '') +
+      show(row('new:' + n, 'Plus', '新建子话题') + row('renameProject:' + n, 'Pencil', '重命名项目…') +
+        row('showRepo:'+n,'ExternalLink','在访达中显示') +
         '<hr>'+row('removeProject:'+n,'Archive','移除项目…'))
-      break
-    case 'changeRepo':
-      changeRepo(n)
       break
     case 'showRepo':
       notify('模拟在访达中显示 · '+projects[n].repo)
@@ -7451,7 +7142,7 @@ function act(action, anchor) {
       })
       break
     case 'addProject':
-      projectDialog()
+      projectDialog(arg === undefined ? 0 : n)
       break
     case 'projMode':
       modal._setProjMode?.(n)
@@ -7468,7 +7159,7 @@ function act(action, anchor) {
       openThread(threads[n])
       break
     case 'new':
-      newTopic(arg === undefined ? current.project : n)
+      newTopic(arg === undefined ? current?.project : n)
       break
     case 'find':
       search()
@@ -7558,12 +7249,12 @@ function act(action, anchor) {
       break
     }
     case 'copyArtifact':
-    case 'editArtifact':
+    case 'openDocIde':
     case 'expandArtifact': {
       const art = current.artifacts[activeArtifactIndex]
       const v = art.view || art.version
       if (a === 'copyArtifact') return copyText(art.versions[v-1].preview.join('\n'))
-      if (a === 'editArtifact') return editArtifact(art)
+      if (a === 'openDocIde') return notify('模拟在 IDE 中打开 · ' + art.name)
       openWideArtifactModal()
       break
     }
@@ -7587,28 +7278,6 @@ function act(action, anchor) {
     case 'refreshDiff':
       notify(coreOffline ? '连接本地服务后重试' : '已刷新示例工作区 · '+now())
       break
-    case 'quoteQuestion':
-      input.append(document.createTextNode((hasDraft(current) ? '\n' : '') + '关于「'+current.taskSummary.openQuestions[n]+'」，'))
-      toggleTask(false)
-      draftRange = null
-      changeDraft()
-      focusDraft()
-      break
-    case 'resolveQuestion':
-      ;(current.taskSummary.resolved ||= []).push(...current.taskSummary.openQuestions.splice(n,1))
-      toggleTask(true)
-      break
-    case 'decisionSource': {
-      const source = current.taskSummary.sources[n]
-      const index = current.messages.indexOf(source.message)
-      if (index < 0) return notify('来源消息已移除')
-      toggleTask(false)
-      const message = transcript.querySelector(`[data-block="msg-${index}"]`)
-      reveal(message)
-      message?.classList.add('found-message')
-      setTimeout(() => message?.classList.remove('found-message'),1400)
-      break
-    }
     case 'diffScope':
       show(row('setScope:workspace','GitBranch','整个工作区',current.topicOnly ? '' : ic('Check')) +
         row('setScope:topic','MessageSquare','本话题涉及的文件',current.topicOnly ? ic('Check') : ''))
@@ -7640,9 +7309,9 @@ function act(action, anchor) {
       sidePanel()
       break
     case 'intervene':
-      if (!current.targets.includes(n)) insertReference('role', n)
+      if (current.target !== n) insertReference('role', n)
       else focusDraft()
-      notify(current.running ? '已点名 @' + people[n] + '，按 ⌘↵ 立即补充' : '已点名 @' + people[n])
+      notify(current.running ? '已切换至 @' + people[n] + '，按 ⌘↵ 立即补充' : '已切换本轮响应者为 @' + people[n])
       break
     case 'annotate': {
       const field = document.getElementById(anchor.getAttribute('aria-controls'))
@@ -7706,14 +7375,11 @@ function act(action, anchor) {
           gate.status = decision
           gate.revising = false
           if (t.reviewDetail?.gateId === gateId) t.reviewDetail = null
-          if (!t.running && !t.relayFailure) t.status = idleStatus(t)
+          if (!t.running && !t.failure) t.status = idleStatus(t)
           if (allowed) runPermission(t,gate)
         }
         sidebar()
-        if (current !== t) {
-          if (current === overview) render()
-          return
-        }
+        if (current !== t) return
         if (modal.open && modal.classList.contains('review-modal') && !gate.error) modal.close()
         updateBlock('gates', gatesHtml(t))
         header()
@@ -7741,33 +7407,32 @@ function act(action, anchor) {
       if (!current.archived) card?.focus({ preventScroll: true })
       break
     }
+    case 'jumpFail': {
+      const [kind, idx] = action.slice('jumpFail:'.length).split(':')
+      panel = ''
+      if (kind === 'thread') openThread(threads[Number(idx)])
+      else if (kind === 'project') openThread(roots[Number(idx)])
+      transcript.querySelector('.error-card')?.scrollIntoView({ block: 'center' })
+      break
+    }
     case 'rerunTests':
-      if (!current.running && !current.relayFailure) {
+      if (!current.running && !current.failure) {
         startRun(current, n)
         render()
       }
       transcript.querySelector('[data-block="activity"], [data-block="build-error"]')?.scrollIntoView({ block: 'start' })
       break
-    case 'retryRelay':
+    case 'retryRun':
       startRun(current)
       render()
       feed.scrollTop = feed.scrollHeight
-      notify('正在重新执行当前成员')
-      break
-    case 'skipRelay':
-      current.relayFailure = null
-      current.status = idleStatus(current)
-      current.messages.push(
-        reply('已跳过失败步骤，由审查员继续完成后续复核。', 2, { modelLabel: summary(roles[2]) }),
-      )
-      render()
+      notify('正在重新执行')
       break
     case 'stop':
       if (current.activity) current.activity.stopped = true
-      current.queuePaused = !!(current.queue.length || current.editing?.original)
       current.running = false
       current.status = idleStatus(current)
-      current.relay = null
+      current.activeRole = null
       render()
       notify('已停止生成')
       break
@@ -7780,7 +7445,7 @@ function act(action, anchor) {
       notify('本地服务已重新连接')
       break
     case 'roles':
-      act('local:1')
+      openPrefs(1)
       break
     case 'addRole':
       roleEditor(roles.length)
@@ -7804,6 +7469,7 @@ function act(action, anchor) {
       candidates({prefix:a === 'mention' ? '@' : '/',query:''},anchor)
       break
     case 'pickSkill':
+      if (!current || current.archived) return notify('请先进入活跃项目或话题后再使用技能')
       if (!skills[n] || !skillActive(skills[n])) return notify('此技能在当前项目不可用')
       if (tab >= 0) act('back')
       insertReference('skill', skills[n].name)
@@ -7819,11 +7485,11 @@ function act(action, anchor) {
       show(
         (hasTaskSummary(current) ? row('showTask','Layers','任务摘要') : '') +
         row('threadFind','Search','查找当前对话','<kbd>⌘F</kbd>') +
-        row('new', 'Plus', '新建话题') +
+        row('new', 'Plus', '新建子话题', '<kbd>⌘N</kbd>') +
           (threads.includes(current)
             ? row('rename', 'Pencil', '重命名话题…') + row('putAway', 'Archive', '归档当前话题')
             : '') +
-          row('roles', 'Users', '管理空间角色'),
+          row('roles', 'Users', '管理角色'),
       )
       break
     case 'rename':
@@ -7836,18 +7502,6 @@ function act(action, anchor) {
     case 'putAway':
       archiveTopic(current)
       break
-    case 'archive':
-      dialog('已归档话题', projects.map((p,i) => {
-        const list = threads.filter(t => t.archived && t.project === i)
-        return list.length ? `<h3>${esc(p.name)}</h3>` + list.map(t =>
-          `<div class="flex">${btn('archivePreview:' + threads.indexOf(t),
-            `<span class="grow truncate">${esc(t.title)}<small>${esc([t.archiveDate,...topicStatus(t)].join(' · '))}</small></span>`,
-            t.title,'grow row task-row')}${btn('recover:' + threads.indexOf(t),'恢复','恢复话题','outline')}</div>`).join('') : ''
-      }).join('') || '<p class="muted">暂无已归档话题</p>')
-      break
-    case 'archivePreview':
-      archivePreview(threads[n])
-      break
     case 'locate':
       locateMessage(arg === 'thread' ? threads[arg2] : roots[arg2],Number(parts[3]))
       break
@@ -7857,7 +7511,7 @@ function act(action, anchor) {
       openThread(threads[n])
       break
     case 'tab':
-      openPrefs(n + 3)
+      openPrefs(n)
       break
     case 'prefSec':
       openPrefs(n)
@@ -7867,21 +7521,9 @@ function act(action, anchor) {
       break
     case 'quota':
       show(
-        '<div class="title">订阅剩余额度</div>' +
-          quotaData
-            .map((q) => {
-              const first = q.buckets[0]
-              return `<button type="button" class="row" data-act="tab:1" style="flex-direction:column;align-items:stretch;gap:4px">
-                <div class="flex" style="justify-content:space-between">
-                  <span style="font-weight:500">${esc(q.name)}</span>
-                  <small style="${first.pct < 20 ? 'color:var(--warning-fg);font-weight:600' : ''}">${first.pct}% · ${esc(first.label)}</small>
-                </div>
-                <div class="progress ${first.pct < 20 ? 'low' : ''}"><span style="width:${first.pct}%"></span></div>
-              </button>`
-            })
-            .join('') +
-          '<hr>' +
-          row('tab:1', 'ChartPie', '查看完整用量与重置时间'),
+        '<div class="title">' + (coreOffline ? '订阅剩余额度 · 离线缓存' : '订阅剩余额度') + '</div>' +
+        quotaData.map(quotaCard).join('<hr>') + '<hr>' +
+        row('tab:3', 'ChartPie', '查看完整用量与额度'),
       )
       break
     case 'access':
@@ -7929,29 +7571,8 @@ function act(action, anchor) {
       if (!projects.length) return projectDialog()
       newTopic(Math.max(0, current.project), messageText(current.messages[n]) + '\n')
       break
-    case 'reference':
-      show(threads.map((t, i) => t.messages.length && !t.archived
-        ? row('cite:' + i, 'MessageSquare', t.title, ic('ChevronRight','xs')) : '').join('') ||
-        '<div class="hint">暂无可引用的消息</div>')
-      break
-    case 'cite': {
-      const t = threads[n]
-      dialog('引用消息 · ' + t.title, '<div class="results">' + t.messages.map((m,i) =>
-        btn('citeMessage:' + n + ':' + i, (m.user ? ic('MessageSquare') : bot(m.author)) +
-          '<span class="grow truncate">' + esc(messageText(m).replace(/\s+/g,' ')) + '</span>',
-          '引用 ' + (m.user ? '我' : people[m.author]) + ' 的消息', 'row')).reverse().join('') + '</div>')
-      break
-    }
-    case 'citeMessage':
-      current.citation = citation(threads[n], Number(arg2))
-      draftContext()
-      focusDraft()
-      break
     case 'diagram':
       dialog('项目架构', diagram(true), 'wide')
-      break
-    case 'summary':
-      fill('汇总所有项目的当前进度与待确认事项。')
       break
     case 'understand':
       fill('请梳理当前仓库的目录结构、核心模块与数据流。')
@@ -8001,41 +7622,27 @@ function openWideArtifactModal() {
   syncDecisionButtons()
 }
 
-function prefsFor(scope) {
-  return scope === 'space' ? space.defaults : globalDefaults
-}
-function refreshPreferences(scope) {
-  paintPrefs(scope === 'space' ? '已保存空间默认模型' : '已保存全局默认模型')
+function refreshPreferences() {
+  paintPrefs('已保存全局默认模型')
+  sidebar()
   controls()
   sidePanel()
 }
 document.addEventListener('change', (e) => {
   const scope = e.target.dataset.model
   if (!scope) return
-  const id = Number(e.target.value)
-  if (scope === 'space') {
-    if (id < 0) {
-      if (space.defaults) space.savedDefaults = space.defaults
-      space.defaults = null
-    } else {
-      space.defaults = { ...(space.defaults || space.savedDefaults || globalDefaults) }
-      selectModel(space.defaults, id)
-    }
-  } else {
-    selectModel(prefsFor(scope), id)
-  }
-  refreshPreferences(scope)
+  selectModel(globalDefaults, Number(e.target.value))
+  refreshPreferences()
   document.querySelector(`[data-model="${scope}"]`)?.focus()
 })
 
 function configure(a, arg, n) {
-  const [key, scope] = a.split('-')
+  const [key] = a.split('-')
   if (key === 'effort' || key === 'fast') {
-    const target = prefsFor(scope),
-      cap = capabilities[target.model]
-    if (key === 'effort') target.effort = cap.efforts[n]
-    else if (cap.fast) target.fast = !target.fast
-    refreshPreferences(scope)
+    const cap = capabilities[globalDefaults.model]
+    if (key === 'effort') globalDefaults.effort = cap.efforts[n]
+    else if (cap.fast) globalDefaults.fast = !globalDefaults.fast
+    refreshPreferences()
     return
   }
   switch (a) {
@@ -8060,43 +7667,8 @@ function configure(a, arg, n) {
       prefSub = { type: 'agent', id: n }
       paintPrefs()
       break
-    case 'prefProvider':
-      prefSub = { type: 'provider', id: arg === 'new' ? 'new' : n }
-      paintPrefs()
-      break
-    case 'prefSkill':
-      prefSub = { type: 'skill', id: arg === 'new' ? 'new' : n }
-      paintPrefs()
-      break
-    case 'local':
-      openPrefs(n)
-      break
-    case 'createSpace':
-    case 'renameSpace': {
-      const create = a === 'createSpace'
-      formDialog(
-        create ? '新建空间' : '重命名空间',
-        field('空间名称', 'name', create ? '' : space.name),
-        (v) => {
-          if (spaces.some((s) => s.name === v.name && (create || s !== space))) return '空间名称重复'
-          if (create) {
-            spaces.push(blankSpace(v.name))
-            switchSpace(spaces.length - 1)
-          } else {
-            space.name = v.name
-            render()
-            if (prefs.open) paintPrefs('已更新空间名称')
-          }
-        },
-        create ? '创建' : '保存',
-      )
-      break
-    }
-    case 'switchSpace':
-      switchSpace(n)
-      break
     case 'defaultAccess':
-      space.access = n ? '可写' : '只读'
+      defaultAccess = n ? '可写' : '只读'
       paintPrefs('已更新新话题默认权限')
       break
     case 'role':
@@ -8108,7 +7680,7 @@ function configure(a, arg, n) {
         '<p>已发送的历史消息会继续保留。</p>',
         () => {
           roles[n] = null
-          for (const t of [overview, ...threads, ...roots]) t.targets = t.targets.filter((id) => id !== n)
+          for (const t of [...threads, ...roots]) if (t.target === n) t.target = null
           if (prefs.open) {
             prefSub = null
             paintPrefs('已移除角色 ' + people[n])
@@ -8125,58 +7697,6 @@ function configure(a, arg, n) {
       render()
       paintPrefs('本地 Agent 检测完成')
       break
-    case 'toggleProvider': {
-      const p = providers[n]
-      if (!p) break
-      if (p.enabled) {
-        const refs = providerRefs(p.modelId)
-        if (refs.length) {
-          paintPrefs(`无法停用：${refs.map(r => r.label).join('、')} 正在使用该模型，请先更换`)
-          break
-        }
-      }
-      p.enabled = !p.enabled
-      if (p.enabled && p.modelId == null) {
-        p.modelId = models.length
-        models[p.modelId] = p.model
-        capabilities[p.modelId] = { source: p.name, provider: n, efforts: [] }
-      }
-      render()
-      paintPrefs(p.enabled ? `已启用 ${p.name}` : `已停用 ${p.name}`)
-      break
-    }
-    case 'testProvider': {
-      const data = Object.fromEntries(new FormData($('#pref-sub-form')))
-      $('#test-result').textContent = providerError(data, providers[prefSub.id]) || '模拟连通成功 · 118 ms'
-      break
-    }
-    case 'probe':
-      providers[n].tested = `模拟连通成功 · 118 ms（${now()}）`
-      paintPrefs('模拟连通测试成功')
-      break
-    case 'removeProvider':
-    case 'removeSkill':
-      confirmRemoval(a === 'removeProvider' ? 'Provider' : 'Skill',n)
-      break
-    case 'cancelRemove':
-      prefs.querySelector('.remove-note')?.remove()
-      break
-    case 'confirmProvider': {
-      const id = providers[n].modelId
-      const refs = providerRefs(id)
-      const choice = $('#rebind')?.value
-      if (refs.length && !choice) {
-        $('#rebind').focus()
-        return
-      }
-      refs.forEach(({target}) => selectModel(target, Number(choice)))
-      if (id != null) models[id] = null
-      providers[n] = null
-      prefSub = null
-      render()
-      paintPrefs('已移除服务商')
-      break
-    }
     case 'period':
       period = n
       paintPrefs()
@@ -8186,31 +7706,22 @@ function configure(a, arg, n) {
       lastRefresh = now()
       paintPrefs('已刷新额度快照')
       break
-    case 'copyToRepo':
-    case 'copyToGlobal': {
-      const repo = a === 'copyToRepo' ? projects[current.project].repo : undefined
-      const name = skills[n].name
-      const scope = repo ? '仓库级' : '全局'
-      const errEl = $('#pref-sub-form .error')
-      const okEl = $('#pref-sub-form .ok-note')
-      if (skills.some(s => s.repo === repo && s.scope === scope && s.name === name)) {
-        if (okEl) okEl.textContent = ''
-        if (errEl) errEl.textContent = '目标位置已有同名技能'
-        return
-      }
-      skills.push({...skills[n],repo,scope})
-      if (errEl) errEl.textContent = ''
-      if (okEl) okEl.textContent = '已复制已保存的版本到 ' + (repo || '全局')
+    case 'viewSkill': {
+      const s = skills[n]
+      if (!s) break
+      const path = s.repo ? `${s.repo}/.agents/skills/${s.name}/SKILL.md` : s.scope === '全局' ? `~/.agents/skills/${s.name}/SKILL.md` : '内置编排技能（只读）'
+      dialog('/' + s.name, `<small class="mono">${esc(path)}</small><p style="margin:8px 0">${esc(s.desc)}</p><pre class="scroll" style="max-height:240px">${esc(s.text)}</pre>` +
+        `<div class="footbar flex">${s.scope !== '内置' ? btn('openSkillDir:' + n, ic('ExternalLink','xs') + '在 IDE 中打开', '在 IDE 中打开 SKILL.md', 'outline') : ''}${btn('close', '关闭', '关闭', 'solid')}</div>`)
       break
     }
-    case 'confirmSkill':
-      skills.splice(n, 1)
-      prefSub = null
-      render()
-      paintPrefs('已删除技能')
+    case 'openSkillDir': {
+      const s = skills[n]
+      const target = s?.repo ? `${s.repo}/.agents/skills/${s.name}/SKILL.md` : '~/.agents/skills/'
+      notify('模拟外部打开 · ' + target)
       break
+    }
     case 'useSkill':
-      if (current === overview || current.archived) return notify('请先进入活跃项目或话题后再使用技能')
+      if (!current) return notify('请先新建或打开一个项目后再使用技能')
       prefs.close()
       act('pickSkill:' + n)
       notify('已插入技能 /' + skills[n].name)
@@ -8316,7 +7827,7 @@ menu.addEventListener('mousemove', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.defaultPrevented) return
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && tab < 0 && !modal.open && !prefs.open) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && current && tab < 0 && !modal.open && !prefs.open) {
     e.preventDefault()
     hideMenu()
     toggleFind(true)
@@ -8324,7 +7835,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape' && preview.hidden && menu.hidden && !modal.open && !prefs.open) {
     if (!findBar.hidden) { e.preventDefault(); act('closeFind'); return }
-    if (current.expanded) { e.preventDefault(); act('expandEditor'); return }
+    if (current?.expanded) { e.preventDefault(); act('expandEditor'); return }
   }
   if (!menu.hidden && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault()
@@ -8364,9 +7875,9 @@ document.addEventListener('keydown', (e) => {
       if (menu.classList.contains('composer-picker')) focusDraft()
       else b?.focus()
       e.preventDefault()
-    } else if (!modal.open && panel === 'review' && current.reviewDetail) reviewBack()
+    } else if (!modal.open && panel === 'review' && current?.reviewDetail) reviewBack()
     else if (!modal.open && panel) act('dismiss')
-    else if (!modal.open && current.taskSummary.open && tab < 0) toggleTask(false)
+    else if (!modal.open && current?.taskSummary.open && tab < 0) toggleTask(false)
     else if (!modal.open && mobile.matches && !app.classList.contains('collapsed')) act('sidebar')
     return
   }
@@ -8381,7 +7892,7 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('input', (e) => {
   const id = e.target.dataset.gateComment
-  if (!id) return
+  if (!id || !current) return
   const gate = current.gates.find((g) => g.id === id)
   if (!gate) return
   gate.comment = e.target.value
@@ -8419,9 +7930,10 @@ input.addEventListener('keydown', e => {
     if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) hideMenu()
   }
   if (e.key === 'Enter' && !e.shiftKey) {
+    if (!current) return
     e.preventDefault()
     hideMenu()
-    if (current.running && !current.editing?.original && (e.metaKey || e.ctrlKey)) steer()
+    if (current.running && (e.metaKey || e.ctrlKey)) steer()
     else send()
   }
 })
@@ -8445,12 +7957,12 @@ render()
 for (const scene of location.hash.slice(1).split('/')) {
   if (!scene) continue
   if (scene === 'dark') setTheme('dark')
-  else if (scene === 'settings') openPrefs(3)
-  else if (scene === 'space-settings') openPrefs(0)
-  else if (scene === 'usage') openPrefs(4)
-  else if (scene === 'skills') openPrefs(5)
-  else if (scene === 'appearance') openPrefs(6)
-  else if (['running', 'tests', 'context', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'overview', 'review'].includes(scene))
+  else if (scene === 'settings') openPrefs(0)
+  else if (scene === 'roles') openPrefs(1)
+  else if (scene === 'usage') openPrefs(3)
+  else if (scene === 'skills') openPrefs(4)
+  else if (scene === 'appearance') openPrefs(5)
+  else if (['running', 'tests', 'context', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'empty', 'review'].includes(scene))
     applyScene(scene)
   else if (['new', 'members', 'find', 'addProject'].includes(scene)) act(scene)
 }
