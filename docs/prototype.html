@@ -59,8 +59,7 @@
   --sans: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --mono: 'Geist Mono', 'SF Mono', Menlo, monospace;
   --bar: 28px;
-  --dock: 50px;
-  --inset: clamp(72px, 8vh, 104px);
+  --inset: clamp(44px, 5vh, 64px);
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --t-fast: 150ms;
   --t-med: 180ms;
@@ -390,7 +389,7 @@ mark {
   color: #1f1600;
 }
 
-/* 桌面背景、顶部模拟菜单栏与 Dock */
+/* 桌面背景与顶部模拟菜单栏 */
 #desktop {
   height: 100dvh;
   display: grid;
@@ -456,63 +455,6 @@ mark {
 .dark #menubar {
   background: #00000044;
   color: #f4f4f5;
-}
-#dock {
-  position: absolute;
-  bottom: 10px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border-radius: 21px;
-  padding: 7px 10px 10px;
-  box-shadow:
-    0 6px 24px #001e443d,
-    inset 0 0 0 1px #ffffff6e;
-  background: #e4efff42;
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
-  user-select: none;
-}
-#dock > svg {
-  height: var(--dock);
-  width: calc(var(--dock) * 0.81);
-}
-#dock .tile {
-  height: var(--dock);
-  width: var(--dock);
-  position: relative;
-  border-radius: 23%;
-  padding: 0;
-  box-shadow:
-    0 2px 4px #0003,
-    inset 0 0 0 1px #fff4;
-}
-.tile > svg {
-  height: 100%;
-  width: 100%;
-  border-radius: inherit;
-}
-#dock .running:after {
-  content: '';
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #15232de0;
-  position: absolute;
-  bottom: -7px;
-  left: calc(50% - 2px);
-}
-.dark #dock .running:after {
-  background: #ffffffd8;
-}
-#dock .sep {
-  height: var(--dock);
-  width: 1px;
-  background: #23384945;
-  margin-inline: 3px;
-}
-#dock button:hover {
-  transform: translateY(-3px);
 }
 
 /* 应用窗口层（唯一使用毛玻璃的底层窗壳） */
@@ -700,7 +642,7 @@ aside .nav {
   font-weight: 500;
   opacity: 0.76;
 }
-:is(.project, .topic-row) {
+:is(.project, .task-row) {
   position: relative;
   display: flex;
   align-items: center;
@@ -708,26 +650,49 @@ aside .nav {
   transition: background-color var(--t-fast) var(--ease);
 }
 .project {
-  margin: 2px 0 4px;
+  margin: 2px 0;
 }
-.project:not(:has(+ .topics)) {
-  margin-bottom: 8px;
+.project:not(:has(+ .tasks-tree)) {
+  margin-bottom: 6px;
+}
+.project .nav {
+  padding-inline: 9px 10px;
+  gap: 8px;
+}
+.proj-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 5.5px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+.project.selected .proj-badge {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: none;
 }
 .project:not(.selected):hover,
-.topic-row:not(.selected):hover {
+.task-row:not(.selected):hover {
   background: var(--hover);
 }
 .project:has(> .nav:focus-visible),
-.topic-row:has(> .nav:focus-visible) {
+.task-row:has(> .nav:focus-visible) {
   outline: 1.5px solid var(--selection);
 }
 .project > .nav:focus-visible,
-.topic-row > .nav:focus-visible {
+.task-row > .nav:focus-visible {
   outline: none;
 }
-/* 项目行即主群聊，选中和悬停底色只画在整行。 */
+/* 项目行即主群聊，下方仅挂进行中的专项任务，选中和悬停底色画在整行。 */
 .project .nav,
-.topic-row .nav {
+.task-row .nav {
   flex: 1;
   min-width: 0;
   background: none;
@@ -736,8 +701,8 @@ aside .nav {
   font-weight: 500;
 }
 .project .topic-status {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 /* 隐藏时不占标题宽度，仍可用 Tab 进入操作按钮。 */
 aside .hover-act {
@@ -752,20 +717,11 @@ aside .hover-act {
   margin-right: 2px;
   color: var(--muted);
 }
-.project .hover-act:not(:last-child) {
-  right: 26px;
-}
-:is(.project, .topic-row):is(:hover, :has(:focus-visible, .hover-act[aria-expanded="true"])) .hover-act {
+:is(.project, .task-row):is(:hover, :has(:focus-visible, .hover-act[aria-expanded="true"])) .hover-act {
   position: static;
   pointer-events: auto;
   opacity: 1;
   transition: opacity var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
-}
-.pin-mark {
-  color: var(--muted);
-  opacity: 0.72;
-  display: inline-flex;
-  flex: none;
 }
 .pending-nav {
   color: var(--warning-fg);
@@ -777,33 +733,58 @@ aside .hover-act {
 .pending-nav .count-pill {
   margin-left: auto;
 }
-.topics {
+.tasks-tree {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 0 0 8px 18px;
+  gap: 1px;
+  margin: 0 0 7px 0;
+  padding-left: 27px;
   position: relative;
-  padding-left: 9px;
 }
-.topics:before {
+.tasks-tree > .task-row::before {
   content: '';
   position: absolute;
-  left: 0;
-  top: 4px;
-  bottom: 4px;
-  width: 1px;
-  background: var(--input);
+  left: -9px;
+  top: -2px;
+  width: 7px;
+  height: calc(50% + 2px);
+  border-left: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-bottom-left-radius: 5px;
+  pointer-events: none;
 }
-.topic-row .nav {
-  padding: 4px 10px 4px 8px;
-  min-height: 30px;
-  gap: 8px;
+.tasks-tree > .task-row:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: calc(50% - 4px);
+  bottom: -2px;
+  width: 1px;
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+  pointer-events: none;
+}
+.task-row.selected {
+  background: var(--sidebar-accent);
+  box-shadow:
+    0 0 0 0.5px var(--border),
+    0 1px 3px #0000000c;
+  color: var(--foreground);
+  font-weight: 500;
+  border-radius: var(--radius);
+}
+.task-row.selected .i {
+  opacity: 1;
+}
+.task-row .nav {
+  padding: 3px 10px 3px 7px;
+  min-height: 27px;
+  gap: 7px;
   font-size: 13px;
 }
-.topic-row:not(.selected) .nav {
+.task-row:not(.selected) .nav {
   opacity: 0.84;
 }
-.topic-row .i {
+.task-row .i {
   width: 14px;
   height: 14px;
 }
@@ -900,6 +881,22 @@ aside .hover-act {
   font-size: 14px;
   letter-spacing: -0.15px;
 }
+.crumb-back {
+  padding: 3px 7px 3px 4px;
+  margin-left: -4px;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  gap: 2px;
+}
+.crumb-back:hover {
+  color: var(--foreground);
+}
+.crumb-sep {
+  color: var(--muted);
+  opacity: 0.45;
+  font-size: 13px;
+}
 .branch {
   font: 12px var(--mono);
   color: var(--muted);
@@ -915,6 +912,243 @@ aside .hover-act {
 .actions button {
   font-size: 13px;
   padding: 5px 8px;
+}
+.actions .tasks-btn {
+  color: var(--muted);
+  gap: 5px;
+}
+.actions .tasks-btn:hover,
+.actions .tasks-btn[aria-expanded='true'] {
+  color: var(--foreground);
+}
+.task-thread-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  text-align: left;
+  white-space: normal;
+}
+.task-thread-card:hover {
+  background: var(--soft);
+  border-color: var(--input);
+}
+.task-thread-card .tt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.task-thread-card .tt-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.task-thread-card .tt-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-thread-card .tt-avatars {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.task-thread-card .tt-avatars .bot {
+  width: 18px;
+  height: 18px;
+}
+.task-thread-card .tt-chev {
+  color: var(--muted);
+  opacity: 0.7;
+  flex: none;
+}
+.source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+button.source-chip:hover {
+  background: var(--soft);
+  color: var(--foreground);
+  border-color: var(--input);
+}
+.source-chip .i {
+  width: 12px;
+  height: 12px;
+}
+.intake-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.intake-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.intake-head strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.intake-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--foreground);
+}
+.intake-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--fill-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+.outbound-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--fill-subtle);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.outbound-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.outbound-target .i {
+  width: 13px;
+  height: 13px;
+}
+.outbound-text {
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+.outbound-editor {
+  width: 100%;
+  min-height: 76px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--input);
+  background: var(--field);
+  color: var(--foreground);
+  font: inherit;
+  line-height: 1.55;
+  resize: vertical;
+}
+.qr-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  margin: 10px 0 14px;
+}
+.qr-svg {
+  width: 92px;
+  height: 92px;
+  flex: none;
+  padding: 7px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #18181b;
+  border: 1px solid var(--border);
+}
+.qr-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.qr-info strong {
+  color: var(--foreground);
+  font-size: 13px;
+}
+.switch-pill {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--input);
+  background: var(--fill-subtle);
+  padding: 0;
+  flex: none;
+  transition: background 160ms cubic-bezier(0.2, 0, 0, 1), border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.switch-pill::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), background 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.switch-pill[aria-pressed='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.switch-pill[aria-pressed='true']::after {
+  transform: translateX(14px);
+  background: var(--primary-fg);
+}
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.checklist label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
 }
 .actions .avatars {
   gap: 5px;
@@ -2770,8 +3004,7 @@ select {
 /* 响应式与无障碍降级 */
 @media (max-height: 820px) {
   :root {
-    --dock: 43px;
-    --inset: 72px;
+    --inset: 44px;
   }
   #messages {
     padding-top: 14px;
@@ -2813,7 +3046,6 @@ select {
     width: 96vw;
   }
   #menubar .optional,
-  .tile.optional,
   .branch,
   .resize-handle {
     display: none;
@@ -2843,9 +3075,6 @@ select {
     gap: 9px;
     padding: 0 10px;
     font-size: 12px;
-  }
-  :root {
-    --dock: clamp(30px, 7vw, 36px);
   }
 }
 @media (max-width: 680px) {
@@ -2903,14 +3132,8 @@ select {
   }
 }
 @media (max-height: 530px) {
-  #dock {
-    display: none;
-  }
   :root {
     --inset: 34px;
-  }
-  #app[hidden] ~ #dock {
-    display: flex;
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -3299,8 +3522,6 @@ select {
   <section id="right" class="pane" hidden></section>
   <div id="drawer-scrim" data-scrim="true" aria-hidden="true"></div>
 </section>
-
-<footer id="dock" aria-label="程序坞"></footer>
 </main>
 
 <div id="ref-preview" role="tooltip" hidden></div>
@@ -3345,6 +3566,8 @@ SOFTWARE.
 <symbol id="i-Ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
 <symbol id="i-Monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
 <symbol id="i-Layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol>
+<symbol id="i-Task" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-opacity="0.32" stroke-width="2"/><path d="M12 4a8 8 0 0 1 8 8" stroke-width="2.2"/></symbol>
+<symbol id="i-Hash" viewBox="0 0 24 24"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></symbol>
 <symbol id="i-Terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol>
 <symbol id="i-Orbit" viewBox="0 0 24 24"><path d="M20.341 6.484A10 10 0 0 1 10.266 21.85"/><path d="M3.659 17.516A10 10 0 0 1 13.74 2.152"/><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/></symbol>
 <symbol id="i-Globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
@@ -3392,6 +3615,11 @@ SOFTWARE.
 <symbol id="i-AlertTriangle" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
 <symbol id="i-Sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></symbol>
 <symbol id="i-GitCompare" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></symbol>
+<symbol id="i-Plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>
+<symbol id="i-Send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></symbol>
+<symbol id="i-Link2" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></symbol>
+<symbol id="i-MessageCircle" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+<symbol id="i-CheckSquare" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></symbol>
 </svg>
 
 <script>
@@ -3424,7 +3652,7 @@ const row = (a, i, t, tail = '', cls = '') =>
 const bot = (n) =>
   `<span class="bot b${n % 4}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 7V4m8 3V4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><rect x="2" y="6.5" width="20" height="15" rx="5.5"/><rect x="5" y="10" width="14" height="8" rx="3.5" fill="var(--visor)"/><rect x="8" y="12" width="2.3" height="4" rx="1.1"/><rect x="14" y="12" width="2.3" height="4" rx="1.1"/></svg></span>`
 
-// 顶部模拟 macOS 菜单栏（含演示场景切换器）与程序坞
+// 顶部模拟 macOS 菜单栏（含演示场景切换器）
 const apple =
   '<svg width="15" height="17" viewBox="0 0 24 26" fill="currentColor"><path d="M17.7 0c.1 3-2.5 6-5.6 6 .1-2.9 2.5-5.7 5.6-6ZM22 9c-4.5 2.9-4.1 8 .8 10-1.2 3.2-3.6 7-6 7-1.8 0-2.8-1.1-4.9-1.1S8.6 26 7 26C3.8 26 .9 19.4.9 14.5.9 9.4 4 6.4 7.7 6.4c1.8 0 3.5 1.2 4.6 1.2 1.2 0 3.1-1.4 5.3-1.3A6.1 6.1 0 0 1 22 9Z"/></svg>'
 $('#menubar').innerHTML =
@@ -3459,59 +3687,6 @@ function tick() {
 tick()
 setInterval(tick, 15000)
 
-function dock() {
-  const tile = (from, to, paths, cls = '') =>
-    `<div class="tile ${cls}" style="background:linear-gradient(${from},${to})"><svg viewBox="0 0 48 48">${paths}</svg></div>`
-  $('#dock').innerHTML = [
-    tile(
-      '#63dbff',
-      '#147bf4',
-      '<path d="M24 0h24v48H27l-4-18h-6Q18 11 24 0" fill="#fcfcfa"/><path d="M11 14v5m24-5v5M7 30q17 12 34 0" stroke="#12182c" stroke-width="1.9" stroke-linecap="round" fill="none"/>',
-      'running',
-    ),
-    tile(
-      '#fff',
-      '#e6ebf4',
-      '<circle cx="24" cy="24" r="21" fill="#2aa2f3"/><circle cx="24" cy="24" r="18" fill="none" stroke="white" stroke-width="2.5" stroke-dasharray="1 2.14"/><path d="M5 41l16-20 6 6Z" fill="white"/><path d="M21 21L43 7 27 27Z" fill="#fa313b"/><path d="M5 41L43 7 27 27" fill="#152749" opacity=".22"/>',
-    ),
-    tile(
-      '#7cf568',
-      '#08bb36',
-      '<path fill="white" d="M6 22a18 14.8 0 1 1 12 14l-9 4 3-7a18 14 0 0 1-6-11"/>',
-    ),
-    tile(
-      '#1479f5',
-      '#5ed7ff',
-      '<rect x="5" y="11" rx="3" width="38" height="27" fill="white"/><path d="M5 11l16 14q3 3 6 0l16-14M5 38l14-14m24 14L29 24" stroke="#409cf6" stroke-width="1.5" fill="none"/>',
-      'optional',
-    ),
-    tile(
-      '#ff4b4b 30%',
-      '#fff 30%',
-      '<text x="24" y="11" text-anchor="middle" font-size="9" font-weight="600" fill="white">周' +
-        '日一二三四五六'[new Date().getDay()] +
-        '</text><text x="24" text-anchor="middle" y="40" font-size="27" font-weight="400" fill="#171717">' +
-        new Date().getDate() +
-        '</text>',
-    ),
-    tile('#ffda43 28%', '#fff 28%', '<path stroke="#dfe2e9" d="M0 21h48M0 29h48M0 37h48"/>'),
-    tile(
-      '#404248',
-      '#0e1015',
-      '<path stroke="white" stroke-width="2.8" fill="none" d="M9 11l10 9-10 9m12 1h13"/>',
-      'optional',
-    ),
-    '<span class="sep"></span>',
-    btn(
-      'restore',
-      '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#222427"/><path d="M14 11v23h20" stroke="#fff" stroke-width="7" stroke-linejoin="round" fill="none" stroke-linecap="round"/><circle cx="33" cy="16" r="5" fill="#99c9fc"/><circle cx="24" cy="23" r="2.5" fill="white"/></svg>',
-      'Lila Code',
-      'tile running',
-    ),
-  ].join('')
-}
-dock()
-
 /* ========== 全局状态与示例数据（与 apps/desktop 领域模型对齐） ========== */
 const prefSections = [
   ['Cpu', '模型与本地 Agent', modelsAgentsPage],
@@ -3519,8 +3694,91 @@ const prefSections = [
   ['Folder', '项目与归档', projectsPage],
   ['ChartPie', '用量与额度', usagePage],
   ['Blocks', '技能与编排', skillPage],
+  ['Plug', '外部接入', integrationsPage],
   ['Sun', '外观与通用', appearancePage],
 ]
+
+const integrations = {
+  whatsapp: {
+    id: 'whatsapp',
+    name: 'WhatsApp',
+    icon: 'MessageCircle',
+    connected: true,
+    account: '+86 138****8012（本机关联设备）',
+    transport: '本地多设备长连接 · 无云端中继',
+    projectIndex: 0,
+    confirmOutbound: true,
+    lastEvent: '10:42',
+    chats: [
+      { name: '产品需求群', enabled: true },
+      { name: '客户 · 张总', enabled: true },
+      { name: '发给自己（Note to Self）', enabled: true },
+      { name: '家庭群', enabled: false },
+    ],
+  },
+  asana: {
+    id: 'asana',
+    name: 'Asana',
+    icon: 'CheckSquare',
+    connected: true,
+    workspace: 'Lila Studio',
+    token: '2/12084910••••••8f3a',
+    pollSec: 30,
+    scope: '指派给我或移入 Lila Ready',
+    projectIndex: 0,
+    confirmOutbound: true,
+    shareMcp: true,
+    lastSync: '14 秒前',
+  },
+  github: {
+    id: 'github',
+    name: 'GitHub',
+    icon: 'GitBranch',
+    connected: false,
+    account: '复用本机 gh CLI 登录态',
+    repo: 'lila-code/lila-code',
+    events: 'PR Review 与指派给我的 Issue',
+    pollSec: 60,
+    projectIndex: 0,
+    confirmOutbound: true,
+  },
+}
+
+const extraAppCatalog = [
+  { id: 'feishu', name: '飞书', icon: 'MessageCircle', mode: '本机长连接 / 应用凭证', desc: '接收群消息与文档链接，按项目 Rules 自动推进' },
+  { id: 'slack', name: 'Slack', icon: 'Hash', mode: 'Socket Mode 本机直连', desc: '监听白名单频道与 @提及，无需公网回调' },
+  { id: 'linear', name: 'Linear', icon: 'CheckSquare', mode: 'API Key 本机增量轮询', desc: '同步指派 Issue 与评论，并通过内置 MCP 共享给角色' },
+]
+let addedApps = []
+
+let customMcps = [
+  {
+    name: 'postgres-readonly',
+    transport: 'stdio',
+    endpoint: 'npx -y @modelcontextprotocol/server-postgres',
+    enabled: true,
+    confirmWrite: true,
+    desc: '本机只读查询业务库结构与排查数据问题',
+  },
+  {
+    name: 'figma-local',
+    transport: 'http',
+    endpoint: 'http://127.0.0.1:3845/mcp',
+    enabled: false,
+    confirmWrite: true,
+    desc: '读取本地 Figma 桌面端选中图层与样式 Token',
+  },
+]
+
+const platformMeta = {
+  whatsapp: { name: 'WhatsApp', icon: 'MessageCircle' },
+  asana: { name: 'Asana', icon: 'CheckSquare' },
+  github: { name: 'GitHub', icon: 'GitBranch' },
+  feishu: { name: '飞书', icon: 'MessageCircle' },
+  slack: { name: 'Slack', icon: 'Hash' },
+  linear: { name: 'Linear', icon: 'CheckSquare' },
+}
+let simCounter = 132
 
 const globalDefaults = { model: 0, effort: '高', fast: false }
 let defaultAccess = '可写'
@@ -3830,6 +4088,12 @@ const demoThread = conversation(0, '项目架构与界面精修', [
   }),
 ], {
   // 示例中，输入框修复属于本话题，Shell.tsx 是工作区原有改动。
+  source: {
+    platform: 'asana',
+    label: 'Asana #128',
+    detail: '桌面端看板 · Section: Lila Ready · 本机每 30 秒增量同步',
+    syncedAt: '10:18',
+  },
   topicPaths: ['apps/desktop/src/components/Composer.tsx'],
   artifacts: defaultArtifacts(),
   taskSummary: {
@@ -3869,8 +4133,137 @@ const demoThread = conversation(0, '项目架构与界面精修', [
   ],
 })
 
+const whatsappThread = conversation(
+  0,
+  '客户导出 CSV 乱码排查',
+  [
+    {
+      intake: {
+        platform: 'whatsapp',
+        title: 'WhatsApp · 客户 · 张总',
+        meta: '10:42 · 聚合 12 秒窗口内 3 条消息 · 已过滤 1 条寒暄（「在吗」）',
+        lines: [
+          '刚刚导出的月报 CSV 在 Excel 打开全是乱码',
+          '下午两点前要发给财务，麻烦尽快看下',
+        ],
+        attachment: 'excel-garbled-preview.png · 184 KB',
+      },
+    },
+    reply(
+      '已修复 {{ref:diff:export.rs:export.rs:24}}（导出 CSV 缺少 UTF-8 BOM 导致 Excel 打开乱码），本地单测已通过。',
+      0,
+      {
+        modelLabel: 'GPT-5.4 · 高',
+        trace: [
+          {
+            label: '按项目 Rules 归类并拆出专项任务',
+            meta: 'WhatsApp · 客户 · 张总',
+            body: '来自「Lila Code」关联的白名单会话，本机连接器自动合并连发消息并落盘截图，主助理依据项目 Rules 过滤寒暄并拆出隔离任务。',
+          },
+          {
+            label: '本地回归测试全部通过',
+            meta: 'cargo test export · 1.4 秒',
+            body: '新增 test_csv_export_includes_utf8_bom 用例，3/3 通过，无其他回归。',
+          },
+        ],
+        workers: {
+          items: [
+            {
+              role: 1,
+              model: 'GPT-5.4 · 可写',
+              state: 'done',
+              summary: '在 crates/lila-core/src/export.rs 补充 UTF-8 BOM 写入并通过单测',
+              detail: '修改 export_monthly_csv() 首字节写入 0xEF 0xBB 0xBF；校验导出文件编码与空表边界。',
+            },
+            {
+              role: 0,
+              model: 'GPT-5.4 · 主协调',
+              state: 'waiting',
+              summary: '已起草 WhatsApp 客户回复与 Asana #131 进度备注，等待外发确认',
+              detail: '触发连接器外发硬护栏：确认后通过本机 WhatsApp 关联设备发送回复，并回写 Asana 评论。',
+            },
+          ],
+        },
+        reviewRequested: true,
+      },
+    ),
+  ],
+  {
+    source: {
+      platform: 'whatsapp',
+      label: 'WhatsApp · 客户 · 张总',
+      detail: '本机关联设备接收 · 已合并 3 条连发消息 · 已过滤 1 条寒暄',
+      syncedAt: '10:42',
+    },
+    diffFiles: [
+      {
+        name: 'crates/lila-core/src/export.rs',
+        add: 4,
+        del: 1,
+        lines: [
+          { type: 'ctx', ln: '22', text: 'pub fn export_monthly_csv(rows: &[Row]) -> Vec<u8> {' },
+          { type: 'del', ln: '23', text: '-   let mut out = Vec::new();' },
+          { type: 'add', ln: '23', text: '+   // 写入 UTF-8 BOM，避免 Excel 中文环境按 ANSI 打开乱码' },
+          { type: 'add', ln: '24', text: '+   let mut out = vec![0xEF, 0xBB, 0xBF];' },
+          { type: 'ctx', ln: '25', text: '    write_headers(&mut out);' },
+        ],
+      },
+    ],
+    topicPaths: ['crates/lila-core/src/export.rs'],
+    artifacts: [
+      makeArtifact('reply-draft.md', [
+        {
+          author: 'Lila',
+          preview: [
+            '### 拟发送给「客户 · 张总」的 WhatsApp 回复',
+            '张总好，刚查明是导出 CSV 缺少 UTF-8 BOM 导致 Excel 默认按 ANSI 打开乱码。这边已经修复并通过本地测试，我重新导出一份月报发您确认。',
+          ],
+        },
+      ]),
+    ],
+    taskSummary: {
+      goal: '排查并修复客户反馈的月报 CSV 在 Excel 中打开乱码问题，确认后回复客户并回写 Asana #131。',
+      decisions: [
+        '在 export.rs 导出字节流头部写入 UTF-8 BOM 并补充单测验证',
+        '对外发送 WhatsApp 消息与回写 Asana 评论均需人工确认后发出',
+      ],
+      openQuestions: ['确认回复文案后即可通过本机 WhatsApp 发送并同步 Asana 状态'],
+    },
+    context: { used: 42800, compacting: false, summary: '' },
+    status: 'waiting_human',
+    gates: [
+      {
+        id: 'gate-wa-reply',
+        kind: 'outbound_approval',
+        platform: 'whatsapp',
+        target: 'WhatsApp · 客户 · 张总',
+        title: '回复 WhatsApp · 客户 · 张总',
+        summary: '',
+        draftText: '张总好，刚查明是导出 CSV 缺少 UTF-8 BOM 导致 Excel 默认按 ANSI 打开乱码。这边已经修复并通过本地测试，我重新导出一份月报发您确认。',
+        approvalLabel: '已回复 WhatsApp · 客户 · 张总',
+        status: 'pending',
+        comment: '',
+      },
+      {
+        id: 'gate-asana-sync',
+        kind: 'outbound_approval',
+        platform: 'asana',
+        target: 'Asana #131',
+        title: '评论 Asana #131',
+        effect: 'Lila Ready → 待验证',
+        summary: '',
+        draftText: '已定位并修复 CSV 导出缺少 UTF-8 BOM 问题（export.rs），本地单测 3/3 通过，待客户确认新导出文件。',
+        approvalLabel: '已评论 Asana #131 并移至待验证',
+        status: 'pending',
+        comment: '',
+      },
+    ],
+  },
+)
+
 let threads = [
   demoThread,
+  whatsappThread,
   conversation(1, '首页排版与作品集卡片', [
     ask('首页先放哪些核心模块？'),
     reply('保留个人简介、精选作品列表（按最近更新时间排序）和联系方式。首屏留白克制，不放多余装饰动效。', 3, {
@@ -3885,24 +4278,44 @@ let threads = [
   ]),
 ]
 
-// 每个项目拥有永久固定的主群聊
+// 每个项目本身就是一个常驻主群聊；复杂或自动接单的任务以群内任务卡片形式分叉。
 let roots = projects.map((p, i) =>
   conversation(
     i,
     p.name + ' · 主群聊',
     i === 0
       ? [
+          ask('帮我留意 Asana 里桌面端重构的需求，到了直接出方案推进。'),
           reply(
-            '这里是 Lila Code 的主群聊，日常问答、架构讨论与小改动可以直接在这里进行。需要并行推进或隔离上下文时，再从回复「转为话题」或新建子话题。',
+            '刚从 Asana 收到需求 #128，已拆出独立任务并调度 `@工程师` 与 `@审查员` 完成方案互审。目前有待确认的方案与命令授权，点下方卡片可直接进入处理。',
             0,
-            { modelLabel: 'GPT-5.4 · 高' },
+            { modelLabel: 'GPT-5.4 · 高', taskRef: demoThread },
+          ),
+          reply(
+            '10:42 从 WhatsApp（客户 · 张总）收到 3 条连发反馈与乱码截图（已自动过滤寒暄并合并），已在后台定位修复 `export.rs` 并跑通单测。对外回复与 Asana 回写等待你确认，点下方卡片即可审阅并发送。',
+            0,
+            { modelLabel: 'GPT-5.4 · 高', taskRef: whatsappThread },
           ),
         ]
-      : [],
+      : i === 1
+        ? [
+            reply(
+              '已拆出独立任务推进首页排版与作品集卡片，点下方卡片进入查看；日常调整可以直接发在这里。',
+              0,
+              { modelLabel: 'GPT-5.4 · 高', taskRef: threads[2] },
+            ),
+          ]
+        : [
+            reply(
+              '已整理窗口材质规范专题，点下方卡片进入查看；新的灵感或记录直接发在群里即可。',
+              0,
+              { modelLabel: 'GPT-5.4 · 高', taskRef: threads[3] },
+            ),
+          ],
     { isPrimary: true },
   ),
 )
-let current = threads[0],
+let current = roots[0],
   panel = '',
   tab = -1,
   activeArtifactIndex = 0,
@@ -3993,9 +4406,9 @@ function showPending() {
     return `<h3>${esc(p.name)}</h3>` +
       items.map(({conv,gate}) =>
         btn('jumpGate:' + convPath(conv) + ':' + gate.id,
-          ic(gate.command ? 'ShieldAlert' : 'FileText') +
+          ic(gate.kind === 'outbound_approval' ? 'Send' : gate.command ? 'ShieldAlert' : 'FileText') +
           `<span class="grow">${esc(gate.title)}<small>${esc(conv.title)}</small></span>
-          <span class="badge warn">${gate.command ? '命令授权' : '文档确认'}</span>`, gate.title,'row task-row')).join('') +
+          <span class="badge warn">${gate.kind === 'outbound_approval' ? '外发确认' : gate.command ? '命令授权' : '文档确认'}</span>`, gate.title,'row task-row')).join('') +
       errs.map(t =>
         btn('jumpFail:' + convPath(t),
           ic('AlertTriangle') +
@@ -4037,10 +4450,10 @@ $('aside').addEventListener('keydown', e => {
   const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
   e.preventDefault()
   if (dir) return items[items.indexOf(b) + dir]?.focus()
-  const proj = b.closest('.project') || b.closest('.topics')?.previousElementSibling
+  const proj = b.closest('.project') || b.closest('.tasks-tree')?.previousElementSibling
   if (!proj) return
-  if (e.key === 'ArrowLeft' && b.closest('.topics')) proj.querySelector('.nav')?.focus()
-  else if (e.key === 'ArrowRight' && b.closest('.project')) proj.nextElementSibling?.querySelector('.topic-row .nav')?.focus()
+  if (e.key === 'ArrowLeft' && b.closest('.tasks-tree')) proj.querySelector('.nav')?.focus()
+  else if (e.key === 'ArrowRight' && b.closest('.project')) proj.nextElementSibling?.querySelector('.task-row .nav')?.focus()
 })
 
 
@@ -4078,6 +4491,18 @@ function quotaPreview() {
   </table>`
 }
 
+function projectTasks(i) {
+  return threads.filter((t) => t.project === i && !t.archived)
+}
+
+function projectIconHtml(root, name) {
+  if (root.running || root.status === 'running' || root.failure || root.status === 'failed' || pendingGates(root).length || root.status === 'waiting_human') {
+    return topicIconHtml(root)
+  }
+  const ch = Array.from((name || 'P').trim())[0] || 'P'
+  return `<span class="proj-badge" aria-hidden="true">${esc(ch.toUpperCase())}</span>`
+}
+
 function sidebar() {
   const sidebarScroll = $('aside .scroll')?.scrollTop || 0
   const totalPending = allPendingGates().length + failedTopics().length
@@ -4092,38 +4517,37 @@ function sidebar() {
     `<div class="section flex">项目${iconBtn('addProject', 'Plus', '新建项目')}</div>
     <div class="scroll grow">${projects
       .map((proj, n) => {
-        const projThreads = threads.filter((t) => t.project === n && !t.archived)
-          .sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned))
         const root = roots[n]
         const rootStatus = topicStatus(root)
         const rootPending = pendingGates(root).length
+        const activeTasks = projectTasks(n)
         const hint = [proj.name + ' · 主群聊', proj.repo, ...rootStatus].join(' · ')
         return `<div class="project ${current === root ? 'selected' : ''}">
           <button type="button" class="nav" data-act="project:${n}" aria-label="${esc(hint)}">
-            ${topicIconHtml(root, 'Users')}
+            ${projectIconHtml(root, proj.name)}
             <span class="truncate">${esc(proj.name)}</span>
             ${rootStatus.length ? `<span class="badge ${rootPending ? 'warn' : ''}">${rootPending || esc(rootStatus[0])}</span>` : ''}
           </button>
-          ${iconBtn('new:' + n, 'Plus', '在 ' + proj.name + ' 新建话题', 'hover-act')}
           ${iconBtn('projectMenu:' + n, 'Ellipsis', '管理 ' + proj.name, 'hover-act')}
         </div>${
-          projThreads.length
-            ? `<div class="topics">${
-                projThreads
+          activeTasks.length
+            ? `<div class="tasks-tree">${
+                activeTasks
                   .map((t) => {
                     const idx = threads.indexOf(t)
                     const status = topicStatus(t)
-                    return `<div class="topic-row ${current === t ? 'selected' : ''}">
+                    const pending = pendingGates(t).length
+                    const badgeCls = pending ? 'warn' : (t.failure || t.status === 'failed') ? 'err' : ''
+                    return `<div class="task-row ${current === t ? 'selected' : ''}">
                       ${btn(
                         'thread:' + idx,
-                        topicIconHtml(t) +
+                        topicIconHtml(t, 'Task') +
                           `<span class="truncate">${esc(t.title)}</span>` +
-                          (t.pinned ? `<span class="pin-mark" title="已置顶">${ic('ArrowUp', 'xs')}</span>` : '') +
-                          (status.length ? `<span class="badge ${pendingGates(t).length ? 'warn' : ''}" style="margin-left:auto">${pendingGates(t).length || esc(status[0])}</span>` : ''),
-                        [t.title, proj.repo, ...(t.pinned ? ['置顶'] : []), ...status].join(' · '),
+                          (status.length ? `<span class="badge ${badgeCls}" style="margin-left:auto">${pending || esc(status[0])}</span>` : ''),
+                        ['专项任务 · ' + t.title, proj.repo, ...status].join(' · '),
                         'nav',
                       )}
-                      ${iconBtn('topicMenu:' + idx, 'Ellipsis', '话题操作', 'hover-act')}
+                      ${iconBtn('taskMenu:' + idx, 'Ellipsis', '任务操作', 'hover-act')}
                     </div>`
                   })
                   .join('')
@@ -4136,7 +4560,7 @@ function sidebar() {
     quotaButton() +
     iconBtn('tab:0', 'Settings', '设置 ⌘,') +
     '</div>'
-  for (const b of document.querySelectorAll('aside :is(.project,.topic-row) .nav')) b.removeAttribute('title')
+  for (const b of document.querySelectorAll('aside :is(.project,.task-row) .nav')) b.removeAttribute('title')
   $('aside .scroll').scrollTop = sidebarScroll
 }
 
@@ -4153,15 +4577,28 @@ function threadParticipants(t) {
 function header() {
   if (panel && app.clientWidth < 1030) app.classList.add('collapsed')
   const proj = current ? projects[current.project] : null
+  const inTask = !!current && !isPrimaryChat(current)
   const gCount = current ? pendingGates(current).length : 0
   const participants = current ? threadParticipants(current) : []
   const diffCount = current ? reviewFiles(current).length : 0
   const reviewActive = hasReview(current)
+  const titleHtml = !current
+    ? `<h1 class="truncate">${esc(convTitle())}</h1>`
+    : inTask
+      ? `${btn('project:' + current.project, ic('ChevronLeft', 'small') + `<span class="truncate">${esc(proj.name)}</span>`, '返回 ' + proj.name + ' 主群聊', 'crumb-back')}<span class="crumb-sep">/</span><h1 class="truncate">${esc(current.title)}</h1>`
+      : `<h1 class="truncate">${esc(proj.name)}</h1>`
   $('#header').innerHTML =
     (app.classList.contains('collapsed') ? iconBtn('sidebar', 'PanelLeft', '展开侧栏 ⌘B') : '') +
-    `<h1 class="truncate">${esc(convTitle())}</h1>` +
-    (isPrimaryChat(current) ? '<span class="badge">主群聊</span>' : '') +
+    titleHtml +
     (proj?.branch ? `<span class="branch flex">${ic('GitBranch', 'xs')}${esc(proj.branch)}</span>` : '') +
+    (inTask && current.source
+      ? btn(
+          'sourceInfo',
+          ic(platformMeta[current.source.platform]?.icon || 'Link2', 'xs') + `<span>${esc(current.source.label)}</span>`,
+          '查看外部任务来源与同步状态',
+          'source-chip',
+        )
+      : '') +
     '<div class="grow"></div>' +
     (!current
       ? ''
@@ -4171,7 +4608,7 @@ function header() {
           participants.length
             ? participants.slice(0, 3).map((id) => bot(id)).join('') + (participants.length > 3 ? `<small>+${participants.length - 3}</small>` : '')
             : ic('Users') + '<span>角色</span>',
-          participants.length ? `本话题参与角色 (${participants.length}) · 查看全部角色` : '角色',
+          participants.length ? `本对话参与角色 (${participants.length}) · 查看全部角色` : '角色',
           'avatars' + (panel === 'members' ? ' on' : ''),
         )}
         ${btn(
@@ -4409,66 +4846,86 @@ function startRun(t, after = t.messages.length - 1) {
 /* ========== 审批卡片与处理记录 ========== */
 function gateHeadHtml(g, repo = '') {
   const isPerm = g.kind === 'permission_approval'
+  const isOutbound = g.kind === 'outbound_approval'
+  const pIcon = isOutbound ? platformMeta[g.platform]?.icon || 'Send' : isPerm ? 'ShieldAlert' : 'FileText'
+  const meta = g.effect || repo
   return `<div class="gate-head flex">
-    ${isPerm ? ic('ShieldAlert', 'accent') : ic('FileText')}
-    <h3>${isPerm ? `允许${esc(g.requester)}` : ''}${esc(g.title)}？</h3>
-    ${repo ? `<small>${esc(repo)}</small>` : ''}
+    ${ic(pIcon, isPerm ? 'accent' : '')}
+    <h3>${isPerm ? `允许${esc(g.requester)}` : ''}${esc(g.title)}${isOutbound ? '' : '？'}</h3>
+    ${meta ? `<small>${esc(meta)}</small>` : ''}
   </div>`
 }
 
 function gateActionsHtml(g, inDrawer = false) {
   const isPerm = g.kind === 'permission_approval'
-  const revising = !isPerm && (inDrawer ? (g.editing ?? !!g.comment) : !!g.revising)
+  const isOutbound = g.kind === 'outbound_approval'
   if (isPerm) {
     return `${btn(`decideGate:${g.id}:rejected`, '拒绝', '拒绝', 'decline')}
       ${btn(`decideGate:${g.id}:approved_session`, '本话题允许同类', '在本话题允许同类命令', 'outline')}
       ${btn(`decideGate:${g.id}:approved`, '允许本次', '仅允许本次执行', 'solid')}`
   }
+  if (isOutbound) {
+    const editing = !!g.editingDraft
+    return `${btn(`decideGate:${g.id}:rejected`, '取消', '取消外发', 'decline')}
+      ${btn(`toggleOutboundEdit:${g.id}`, editing ? '完成' : '编辑', editing ? '完成编辑' : '编辑拟发送内容', 'outline')}
+      ${btn(`decideGate:${g.id}:approved`, '发送', '确认发送', 'solid')}`
+  }
+  const revising = inDrawer ? (g.editing ?? !!g.comment) : !!g.revising
   return `${btn(`decideGate:${g.id}:rejected`, '拒绝', '拒绝', 'decline')}
     ${btn(`decideGate:${g.id}:revision_requested`, revising ? '提交修改建议' : '要求修改', revising ? '提交修改建议' : '要求修改', 'outline')}
     ${btn(`decideGate:${g.id}:approved`, '批准并继续', '批准并继续', 'solid')}`
 }
 
+function outboundPreviewHtml(g) {
+  const body = g.editingDraft && g.status === 'pending'
+    ? `<textarea class="outbound-editor" data-gate-draft="${esc(g.id)}" aria-label="拟发送内容">${esc(g.draftText)}</textarea>`
+    : `<div class="outbound-text">${esc(g.draftText)}</div>`
+  return `<div class="outbound-box">${body}</div>`
+}
+
 function gateCardHtml(g) {
   const isPerm = g.kind === 'permission_approval'
+  const isOutbound = g.kind === 'outbound_approval'
   const description = isPerm ? g.risk : g.summary
   const reference = isPerm
     ? `<div class="cmd-box flex"><span>${esc(g.command)}</span></div>`
-    : g.artifact
-      ? `<button class="gate-file" data-act="openRef:doc:${esc(g.artifact)}:diff">
-          <span class="truncate">${esc(g.artifact)}<small class="version">${esc(g.versionLabel)}</small></span>查看差异${ic('ChevronRight', 'small')}
-        </button>`
-      : ''
+    : isOutbound
+      ? outboundPreviewHtml(g)
+      : g.artifact
+        ? `<button class="gate-file" data-act="openRef:doc:${esc(g.artifact)}:diff">
+            <span class="truncate">${esc(g.artifact)}<small class="version">${esc(g.versionLabel)}</small></span>查看差异${ic('ChevronRight', 'small')}
+          </button>`
+        : ''
 
   if (g.status !== 'pending') {
     const decisions = {
       approved: [g.approvalLabel || `已批准${g.title}`, 'Check'],
       approved_session: [`已允许本话题同类命令（${g.title}）`, 'Check'],
       revision_requested: ['已要求修改方案', 'Pencil'],
-      rejected: [`已拒绝${g.title}`, 'X'],
+      rejected: [isOutbound ? `已取消：${g.title}` : `已拒绝${g.title}`, 'X'],
     }
     const [label, icon] = decisions[g.status]
     const phases = { queued: '等待执行', running: '执行中', done: '执行完成' }
-    const meta = isPerm ? phases[g.execution?.phase] || '未执行' : g.artifact
+    const meta = isPerm ? phases[g.execution?.phase] || '未执行' : isOutbound ? (g.effect || g.target) : g.artifact
     const comment = g.comment ? `<span>批注：${esc(g.comment)}</span>` : ''
-    const body = `<span class="muted">${esc(description)}</span>${comment}${permissionResult(g) || reference}`
+    const body = `${description ? `<span class="muted">${esc(description)}</span>` : ''}${comment}${permissionResult(g) || reference}`
     return `<div class="gate-record trace ${g.status === 'approved_session' ? 'approved' : g.status}" data-block="${esc(g.id)}">
       ${traceRow(g.id + '-decision', label, body, { icon, meta })}
     </div>`
   }
 
-  const showComment = !isPerm && (!!g.comment || !!g.revising)
+  const showComment = !isPerm && !isOutbound && (!!g.comment || !!g.revising)
   return `<section class="gate-card" tabindex="-1" data-gate="${esc(g.id)}">
     <div>
       ${gateHeadHtml(g)}
-      <p class="gate-desc">${esc(description)}</p>
+      ${description ? `<p class="gate-desc">${esc(description)}</p>` : ''}
     </div>
     ${reference}
-    ${isPerm ? '' : `<input class="gate-comment" id="comment-${esc(g.id)}" data-gate-comment="${esc(g.id)}"
+    ${isPerm || isOutbound ? '' : `<input class="gate-comment" id="comment-${esc(g.id)}" data-gate-comment="${esc(g.id)}"
       aria-label="审批批注" placeholder="写下具体修改建议或批注…" value="${esc(g.comment)}" ${showComment ? '' : 'hidden'}>`}
     <div class="gate-footer flex">
       ${
-        isPerm
+        isPerm || isOutbound
           ? ''
           : `<button class="gate-annotate" data-act="annotate" aria-controls="comment-${esc(g.id)}" aria-expanded="${showComment}">
               ${ic('MessageSquare', 'small')}<span>${showComment ? '收起批注' : '添加批注'}</span>
@@ -4486,6 +4943,7 @@ const transcript = $('#messages')
 // 保留原文语义，避免复制、引用或转为话题时暴露内部引用串。
 function messageText(m) {
   if (m.divider) return ''
+  if (m.intake) return [m.intake.title, ...m.intake.lines].join('\n')
   if (m.user) return m.text || m.attachments?.map(a => a.file.name).join('、') || ''
   const parts = [m.text, m.bullets?.map(b => '- ' + b).join('\n')]
   if (m.codeBlock) parts.push(['\x60\x60\x60' + m.codeBlock.lang, m.codeBlock.code, '\x60\x60\x60'].join('\n'))
@@ -4645,6 +5103,39 @@ findBar.insertAdjacentHTML('afterbegin',ic('Search'))
 findBar.insertAdjacentHTML('beforeend', iconBtn('findPrev','ChevronDown','上一个匹配 ⇧↵') +
   iconBtn('findNext','ChevronDown','下一个匹配 ↵') + iconBtn('closeFind','X','关闭查找 Esc'))
 
+function taskThreadCardHtml(t) {
+  const idx = threads.indexOf(t)
+  if (idx < 0) return ''
+  const pending = pendingGates(t).length
+  const status = t.archived
+    ? '<span class="badge">已归档</span>'
+    : pending
+      ? `<span class="badge warn">${pending} 待确认</span>`
+      : t.failure || t.status === 'failed'
+        ? '<span class="badge err">执行失败</span>'
+        : t.running
+          ? '<span class="badge info">执行中</span>'
+          : '<span class="badge">进行中</span>'
+  const parts = threadParticipants(t)
+  const metaParts = [
+    t.source ? t.source.label : '',
+    t.artifacts.length ? t.artifacts.map(a => `${a.name} v${a.version}`).join('、') : '',
+    t.diffFiles.length ? `${t.diffFiles.length} 个改动文件` : '',
+    !t.artifacts.length && !t.diffFiles.length ? `${t.messages.length} 条进展` : '',
+  ].filter(Boolean)
+  const action = t.archived ? 'tab:2' : 'thread:' + idx
+  return `<button type="button" class="task-thread-card" data-act="${action}" title="进入专项任务 · ${esc(t.title)}">
+    ${topicIconHtml(t, 'Task')}
+    <span class="tt-main">
+      <span class="tt-title truncate">${esc(t.title)}</span>
+      <span class="tt-meta truncate">${esc(metaParts.join(' · '))}</span>
+    </span>
+    ${parts.length ? `<span class="tt-avatars">${parts.slice(0, 3).map(id => bot(id)).join('')}</span>` : ''}
+    ${status}
+    ${ic('ChevronRight', 'xs tt-chev')}
+  </button>`
+}
+
 function renderReplyBody(m, msgIdx) {
   let html = ''
   if (m.trace || m.workers) html += execFlowHtml(m, msgIdx)
@@ -4671,6 +5162,7 @@ function renderReplyBody(m, msgIdx) {
       <div class="trace-links flex">${btn('rerunTests:' + msgIdx, ic('RotateCw', 'xs') + '重新运行测试', '重新运行测试')}</div>`
   }
   if (m.table) html += replyTable(m.table)
+  if (m.taskRef) html += taskThreadCardHtml(m.taskRef)
   return html
 }
 
@@ -4910,7 +5402,7 @@ function showPreview(anchor) {
   preview.classList.toggle('quota-tip', isQuota)
   preview.classList.toggle('turn-tip', isTurn)
   preview.hidden = false
-  const target = anchor.closest('aside .project, aside .topic-row') || anchor
+  const target = anchor.closest('aside .project, aside .task-row') || anchor
   const r = target.getBoundingClientRect()
   const w = preview.offsetWidth, h = preview.offsetHeight
   if (isTurn) {
@@ -4922,7 +5414,7 @@ function showPreview(anchor) {
   preview.style.left = Math.max(8, Math.min(innerWidth - w - 8, left)) + 'px'
   preview.style.top = (r.top > h + 14 ? r.top - h - 6 : r.bottom + 6) + 'px'
 }
-const previewTargets = '.ref-chip, .role-name, .gate-file, .quota-button, #turn-nav button, aside :is(.project,.topic-row) .nav'
+const previewTargets = '.ref-chip, .role-name, .gate-file, .quota-button, #turn-nav button, aside :is(.project,.task-row) .nav'
 const previewRoot = $('#app')
 previewRoot.addEventListener('pointerover', e => {
   const anchor = e.target.closest(previewTargets)
@@ -5040,13 +5532,21 @@ function messages(newTurn = false) {
   if (empty) {
     const pName = projects[current.project]?.name || ''
     hero.innerHTML = isPrimaryChat(current)
-      ? `<h2>${esc(pName)}</h2><p>项目主群聊 · 直接开始协作，需要并行或隔离任务时再拆分子话题</p>`
-      : `<h2>${esc(current.title || '新话题')}</h2><p>${esc(pName)}</p>`
+      ? `<h2>${esc(pName)}</h2><p>项目主群聊 · 直接在这里协作，复杂或并行需求再从回复拆为专项任务</p>`
+      : `<h2>${esc(current.title || '专项任务')}</h2><p>${esc(pName)}</p>`
   }
 
   let html = current.messages
     .map((m, i) => {
       if (m.divider) return `<div class="context-divider" data-block="msg-${i}"><span>${esc(m.text)}</span></div>`
+      if (m.intake) {
+        const pIcon = platformMeta[m.intake.platform]?.icon || 'Link2'
+        return `<section class="intake-card" data-block="msg-${i}">
+          <div class="intake-head">${ic(pIcon, 'xs')}<strong>${esc(m.intake.title)}</strong><span>·</span><span class="truncate">${esc(m.intake.meta)}</span></div>
+          <div class="intake-lines">${m.intake.lines.map(l => `<div>${esc(l)}</div>`).join('')}</div>
+          ${m.intake.attachment ? `<span class="intake-att">${ic('Paperclip', 'xs')}${esc(m.intake.attachment)}</span>` : ''}
+        </section>`
+      }
       if (m.user) return userRow(m,i)
       const authorName = people[m.author] || 'Lila'
       return `<article class="reply" data-block="msg-${i}">
@@ -5060,7 +5560,7 @@ function messages(newTurn = false) {
         <div class="foot flex small">
           ${iconBtn('copy:' + i, 'Copy', '复制回复')}
           ${btn('respond:' + i, ic('Quote','xs') + '引用', '引用回复')}
-          ${btn('quote:' + i, ic('CornerUpRight') + '转为话题', '转为独立话题')}
+          ${m.taskRef ? '' : btn('quote:' + i, ic('CornerUpRight') + '拆为任务', '拆为独立专项任务')}
           ${btn('askOther:' + i, ic('Users', 'xs') + '请他复核', '请其他角色复核')}
         </div>
       </article>${m.reviewRequested ? gatesHtml(current) : ''}${current.activity?.after === i ? activityHtml(current) : ''}`
@@ -5854,8 +6354,10 @@ function docGateBadge(art) {
 }
 function reviewList() {
   const pending = pendingGates(current)
-  const requests = pending.map(g => reviewItem('request:'+g.id, g.command ? 'ShieldAlert' : 'FileText',
-    g.title, g.command ? g.requester+' · 命令授权' : g.artifact+' · v'+g.version+' · 方案确认',
+  const requests = pending.map(g => reviewItem('request:'+g.id,
+    g.kind === 'outbound_approval' ? 'Send' : g.command ? 'ShieldAlert' : 'FileText',
+    g.title,
+    g.kind === 'outbound_approval' ? g.target + ' · 外发确认' : g.command ? g.requester+' · 命令授权' : g.artifact+' · v'+g.version+' · 方案确认',
     g.sending ? '<small>提交中…</small>' : '')).join('')
   const files = reviewFiles(current)
   const p = projects[current.project]
@@ -5953,7 +6455,7 @@ function toggleTask(open) {
 function requestFoot(gate) {
   if (!gate) return ''
   const error = gate.error ? `<small role="alert">${esc(gate.error)}</small>` : ''
-  if (gate.command) {
+  if (gate.command || gate.kind === 'outbound_approval') {
     return `<div class="drawer-foot">
       ${error}
       <div class="gate-actions flex">${gateActionsHtml(gate, true)}</div>
@@ -6002,12 +6504,20 @@ function sidePanel() {
   const members = panel === 'members'
   const detail = !members && current.reviewDetail
   const request = detail && pendingGates(current).find(g => g.id === detail.gateId)
-  const art = detail && !request?.command && current.artifacts[activeArtifactIndex]
+  const art = detail && !request?.command && request?.kind !== 'outbound_approval' && current.artifacts[activeArtifactIndex]
   let title = '审阅', body, page = 'list'
   if (members) {
     page = 'members'
     title = '角色'
     body = renderMembersDrawer()
+  } else if (request?.kind === 'outbound_approval') {
+    page = request.id
+    title = '外发确认'
+    body = `<div class="command-review">
+      ${gateHeadHtml(request)}
+      ${request.summary ? `<p>${esc(request.summary)}</p>` : ''}
+      ${outboundPreviewHtml(request)}
+    </div>`
   } else if (request?.command) {
     page = request.id
     title = '命令授权'
@@ -6329,6 +6839,79 @@ function confirmLeave(action) {
   return true
 }
 
+function qrSvgHtml() {
+  return `<svg class="qr-svg" viewBox="0 0 21 21" aria-label="本机 WhatsApp 关联设备二维码">
+    <path fill="currentColor" d="M0 0h7v7H0zm1 1v5h5V1zm1 1h3v3H2zm12-2h7v7h-7zm1 1v5h5V1zm1 1h3v3h-3zM0 14h7v7H0zm1 1v5h5v-5zm1 1h3v3H2zm7-14h1v2H9zm2 0h2v1h-2zm-2 3h3v1H9zm2 2h2v2h-2zM8 8h2v2H8zm3 1h2v1h-2zm3 0h2v2h-2zm3-1h2v3h-2zm-9 3h1v2H8zm2 1h3v2h-3zm4 0h2v1h-2zm3 1h3v2h-3zm-8 2h2v3H9zm3 1h2v2h-2zm3-1h2v4h-2zm3 2h2v2h-2zm-9 3h3v1H9zm5 0h2v1h-2z"/>
+  </svg>`
+}
+
+function projectBindingLabel(idx) {
+  return idx >= 0 && projects[idx] ? `归属项目「${projects[idx].name}」` : '交由全局主助理分派'
+}
+
+function integrationsPage() {
+  const wa = integrations.whatsapp
+  const asana = integrations.asana
+  const gh = integrations.github
+  const waActiveChats = wa.chats.filter(c => c.enabled).length
+  const extraRows = addedApps
+    .map((app, i) =>
+      line(
+        `<div class="flex"><span class="dot ${app.connected && !coreOffline ? 'ok' : ''}"></span>${ic(app.icon, 'xs')}<span>${esc(app.name)}</span><span class="badge">${esc(app.mode)}</span></div>`,
+        btn('removeExtraApp:' + i, '移除', '移除 ' + app.name, 'decline'),
+        `${esc(app.desc)} · ${projectBindingLabel(app.projectIndex)} · 外发需确认`,
+      ),
+    )
+    .join('')
+  return (
+    subhead('本机连接器', 'prefAddApp', '添加应用') +
+    `<p class="scope-note">Lila 仅负责本机连接、数据白名单、MCP 能力共享与外发硬审批；具体如何分诊、拆任务与自动处理，由项目 Rules 或 Skills 定义。</p>` +
+    block(
+      line(
+        `<div class="flex"><span class="dot ${wa.connected && !coreOffline ? 'ok' : 'err'}"></span>${ic('MessageCircle', 'xs')}<span>WhatsApp</span><span class="badge">${wa.connected ? '本机关联设备' : '未连接'}</span></div>`,
+        (wa.connected ? btn('simIntake:whatsapp', '模拟来消息', '模拟收到一条 WhatsApp 工作消息') : '') +
+          btn('prefIntegration:whatsapp', wa.connected ? '配置' : '扫码连接', '配置 WhatsApp 本机接入', 'outline'),
+        wa.connected
+          ? `${esc(wa.account)} · 白名单 ${waActiveChats} 个会话 · ${projectBindingLabel(wa.projectIndex)}<br>${wa.confirmOutbound ? '外发前需人工确认' : '允许自动外发'} · 最近消息 ${esc(wa.lastEvent)}`
+          : '扫码关联为本机设备，仅放行白名单联系人与工作群进入 Lila',
+      ) +
+      line(
+        `<div class="flex"><span class="dot ${asana.connected && !coreOffline ? 'ok' : 'err'}"></span>${ic('CheckSquare', 'xs')}<span>Asana</span><span class="badge">${asana.connected ? '本机轮询' : '未连接'}</span></div>`,
+        (asana.connected ? btn('syncAsana', '立即同步', '立即增量同步 Asana') : '') +
+          btn('prefIntegration:asana', asana.connected ? '配置' : '配置令牌', '配置 Asana 本机接入', 'outline'),
+        asana.connected
+          ? `${esc(asana.workspace)} · ${esc(asana.scope)} · ${projectBindingLabel(asana.projectIndex)}<br>每 ${asana.pollSec} 秒增量同步（${esc(asana.lastSync)}）${asana.shareMcp ? ' · MCP 已共享给全部角色' : ''}`
+          : '使用 Personal Access Token 定时增量同步，并通过内置 MCP 共享给全部角色',
+      ) +
+      line(
+        `<div class="flex"><span class="dot ${gh.connected && !coreOffline ? 'ok' : ''}"></span>${ic('GitBranch', 'xs')}<span>GitHub</span><span class="badge">${gh.connected ? 'gh CLI' : '未启用'}</span></div>`,
+        gh.connected
+          ? btn('prefIntegration:github', '配置', '配置 GitHub 接入', 'outline')
+          : btn('connectGithub', '一键连接', '检测本机 gh CLI 登录态并启用', 'outline'),
+        gh.connected
+          ? `${esc(gh.repo)} · ${esc(gh.events)} · ${projectBindingLabel(gh.projectIndex)}`
+          : '复用本机 gh CLI 登录态，用于监听 PR / Issue 与共享读写能力',
+      ) +
+      extraRows,
+    ) +
+    subhead('自定义 MCP 工具', 'prefMcp:new', '添加 MCP') +
+    block(
+      customMcps.length
+        ? customMcps
+            .map((m, i) =>
+              line(
+                `<div class="flex"><span class="dot ${m.enabled && !coreOffline ? 'ok' : ''}"></span><span class="mono">${esc(m.name)}</span><span class="badge">${esc(m.transport)}</span></div>`,
+                `<button type="button" class="switch-pill" data-act="toggleMcp:${i}" aria-pressed="${m.enabled}" aria-label="${m.enabled ? '停用' : '启用'} ${esc(m.name)}"></button>` +
+                  btn('prefMcp:' + i, '编辑', '编辑 MCP 工具 ' + m.name, 'outline'),
+                `${esc(m.desc || m.endpoint)}${m.confirmWrite ? ' · 写操作需人工确认' : ''}<small class="mono">${esc(m.endpoint)}</small>`,
+              ),
+            )
+            .join('')
+        : line('暂无自定义 MCP 工具', '', '配置一次即可统一注入给本机 Codex 与 Antigravity，按角色权限上限自动隔离只读与可写。'),
+    )
+  )
+}
+
 const dataDir = '~/Library/Application Support/lila-code'
 function appearancePage() {
   const themes = ['system', 'light', 'dark']
@@ -6342,7 +6925,7 @@ function appearancePage() {
             .join('') +
           '</div>',
       ) +
-      line('新话题默认权限', segment('defaultAccess', ['只读', '可写'], defaultAccess === '可写' ? 1 : 0), '仅用于新建话题，已有对话保留原权限。'),
+      line('新任务默认权限', segment('defaultAccess', ['只读', '可写'], defaultAccess === '可写' ? 1 : 0), '仅用于新建项目与拆出的任务，已有对话保留原权限。'),
     ) +
     block(
       line(
@@ -6354,7 +6937,6 @@ function appearancePage() {
     '<h3>快捷键</h3>' +
     block(
       [
-        ['新建子话题', '⌘N'],
         ['命令面板 / 搜索', '⌘K'],
         ['查找当前对话', '⌘F'],
         ['运行中立即补充', '⌘↵'],
@@ -6370,6 +6952,166 @@ function appearancePage() {
 }
 
 function renderPrefSub(sub) {
+  if (sub.type === 'addApp') {
+    const avail = extraAppCatalog.filter(x => !addedApps.some(a => a.id === x.id))
+    return {
+      title: '添加外部应用',
+      html: `<p class="scope-note">选择要接入的本机连接器。如需接入其他工具或内部系统，请返回并添加自定义 MCP 工具。</p>` +
+        block(
+          avail.length
+            ? avail
+                .map(
+                  a =>
+                    line(
+                      `<div class="flex">${ic(a.icon, 'xs')}<span>${esc(a.name)}</span><span class="badge">${esc(a.mode)}</span></div>`,
+                      btn('addBuiltinApp:' + a.id, '接入', '接入 ' + a.name, 'outline'),
+                      esc(a.desc),
+                    ),
+                )
+                .join('')
+            : line('内置目录应用均已添加', '', '可通过「自定义 MCP 工具」继续扩展任意外部能力。'),
+        ),
+    }
+  }
+  if (sub.type === 'mcp') {
+    const create = sub.id === 'new'
+    const item = create
+      ? { name: '', transport: 'stdio', endpoint: '', enabled: true, confirmWrite: true, desc: '' }
+      : customMcps[sub.id]
+    return {
+      title: create ? '添加自定义 MCP 工具' : `编辑 MCP · ${item.name}`,
+      html: `<form class="editor" id="pref-sub-form">
+        <small>配置后将随 Lila 内置编排总线一并注入本地 Agent，按角色权限自动隔离，无需在 Codex 与 Antigravity 中重复配置。</small>
+        ${field('工具名称', 'name', item.name)}
+        <label>连接方式<select name="transport">${options(
+          [
+            ['stdio', 'stdio（本机命令进程）'],
+            ['http', 'Streamable HTTP / SSE（本机或远端端点）'],
+          ],
+          item.transport,
+        )}</select></label>
+        ${field('启动命令或端点 URL', 'endpoint', item.endpoint)}
+        ${field('用途说明（可选）', 'desc', item.desc)}
+        <label class="inline"><input type="checkbox" name="confirmWrite" ${item.confirmWrite ? 'checked' : ''}>写操作执行前需人工确认（平台级硬护栏）</label>
+        <div class="error" role="alert"></div>
+        <div class="flex" style="justify-content:space-between;margin-top:16px">
+          <div>${!create ? btn('removeMcp:' + sub.id, '删除工具', '删除此 MCP 工具', 'danger-btn') : ''}</div>
+          <div class="flex">${btn('prefBack', '取消', '取消')}<button class="solid">${create ? '添加工具' : '保存配置'}</button></div>
+        </div>
+      </form>`,
+    }
+  }
+  if (sub.type === 'integration') {
+    if (sub.id === 'whatsapp') {
+      const wa = integrations.whatsapp
+      return {
+        title: '配置 WhatsApp（本机连接器）',
+        html: `<form class="editor" id="pref-sub-form">
+          <small>独立本机连接器通过多设备协议直连，无云端中继。连发消息防抖合并与附件落盘默认开启；具体分诊与处理方式请在项目 Rules 或 Skills 中定义。</small>
+          ${
+            wa.connected
+              ? block(
+                  line(
+                    `<div class="flex"><span class="dot ok"></span><span>${esc(wa.account)}</span></div>`,
+                    btn('waDisconnect', '断开设备', '断开当前 WhatsApp 本机关联', 'decline'),
+                    esc(wa.transport),
+                  ),
+                )
+              : `<div class="qr-card">
+                  ${qrSvgHtml()}
+                  <div class="qr-info">
+                    <strong>使用手机 WhatsApp 扫码关联本机</strong>
+                    <span>打开手机 WhatsApp → 设置 → 已关联设备 → 关联新设备。会话密钥仅保存在本机钥匙串。</span>
+                    <div class="flex" style="margin-top:4px">${btn('waPairDone', '模拟扫码完成', '模拟完成本机扫码绑定', 'solid')}</div>
+                  </div>
+                </div>`
+          }
+          <label>监听白名单（保护隐私与额度，仅放行勾选会话）</label>
+          <div class="checklist">
+            ${wa.chats
+              .map(
+                (c, idx) =>
+                  `<label><input type="checkbox" name="chat_${idx}" ${c.enabled ? 'checked' : ''}><span>${esc(c.name)}</span></label>`,
+              )
+              .join('')}
+          </div>
+          <label>默认归属项目<select name="projectIndex">${options(
+            [[-1, '不固定（交由全局主助理按 Rules 分派）'], ...projects.map((p, i) => [i, p.name])],
+            wa.projectIndex,
+          )}</select></label>
+          <label class="inline"><input type="checkbox" name="confirmOutbound" ${wa.confirmOutbound ? 'checked' : ''}>对外发送消息前需人工确认（平台级硬护栏，防止误发）</label>
+          <div class="flex" style="justify-content:flex-end;margin-top:16px">
+            ${btn('prefBack', '取消', '取消')}
+            <button class="solid">保存配置</button>
+          </div>
+        </form>`,
+      }
+    }
+    if (sub.id === 'asana') {
+      const asana = integrations.asana
+      return {
+        title: '配置 Asana（本机连接器）',
+        html: `<form class="editor" id="pref-sub-form">
+          <small>使用 Personal Access Token 定时增量同步，休眠醒来自动补拉，无需公网 Webhook。任务处理流程由对应项目的 Rules 或 Skills 决定。</small>
+          ${field('Personal Access Token', 'token', asana.token)}
+          <label>监听范围白名单<select name="scope">${options(
+            [
+              ['指派给我或移入 Lila Ready', '指派给我或移入 Lila Ready'],
+              ['仅移入 Lila Ready 列', '仅移入 Lila Ready 列'],
+              ['所有指派给我的未完成任务', '所有指派给我的未完成任务'],
+            ],
+            asana.scope,
+          )}</select></label>
+          <label>默认归属项目<select name="projectIndex">${options(
+            [[-1, '不固定（交由全局主助理按 Rules 分派）'], ...projects.map((p, i) => [i, p.name])],
+            asana.projectIndex,
+          )}</select></label>
+          <label>增量轮询间隔<select name="pollSec">${options(
+            [
+              ['30', '每 30 秒（推荐）'],
+              ['60', '每 1 分钟'],
+              ['300', '每 5 分钟'],
+            ],
+            String(asana.pollSec),
+          )}</select></label>
+          <label class="inline"><input type="checkbox" name="confirmOutbound" ${asana.confirmOutbound ? 'checked' : ''}>发公开评论或修改状态前需人工确认（平台级硬护栏）</label>
+          <label class="inline"><input type="checkbox" name="shareMcp" ${asana.shareMcp ? 'checked' : ''}>通过内置 MCP 共享给全部本地角色（只读角色自动屏蔽写工具）</label>
+          <div class="error" role="alert"></div>
+          <div class="flex" style="justify-content:flex-end;margin-top:16px">
+            ${btn('prefBack', '取消', '取消')}
+            <button class="solid">保存配置</button>
+          </div>
+        </form>`,
+      }
+    }
+    if (sub.id === 'github') {
+      const gh = integrations.github
+      return {
+        title: '配置 GitHub（复用本机 gh CLI）',
+        html: `<form class="editor" id="pref-sub-form">
+          <small>直接复用本机 gh auth 登录态，无需重复粘贴 Token。</small>
+          ${field('监听仓库（owner/repo）', 'repo', gh.repo)}
+          <label>监听范围<select name="events">${options(
+            [
+              ['PR Review 与指派给我的 Issue', 'PR Review 与指派给我的 Issue'],
+              ['仅 CI 失败与 PR Review 评论', '仅 CI 失败与 PR Review 评论'],
+              ['仅指派给我的 Issue', '仅指派给我的 Issue'],
+            ],
+            gh.events,
+          )}</select></label>
+          <label>默认归属项目<select name="projectIndex">${options(
+            [[-1, '不固定（交由全局主助理按 Rules 分派）'], ...projects.map((p, i) => [i, p.name])],
+            gh.projectIndex,
+          )}</select></label>
+          <label class="inline"><input type="checkbox" name="confirmOutbound" ${gh.confirmOutbound ? 'checked' : ''}>公开评论或变更 PR/Issue 状态前需人工确认</label>
+          <div class="flex" style="justify-content:space-between;margin-top:16px">
+            <div>${gh.connected ? btn('ghDisconnect', '停用接入', '停用 GitHub 接入', 'danger-btn') : ''}</div>
+            <div class="flex">${btn('prefBack', '取消', '取消')}<button class="solid">保存配置</button></div>
+          </div>
+        </form>`,
+      }
+    }
+  }
   if (sub.type === 'agent') {
     const a = agents[sub.id]
     return {
@@ -6435,6 +7177,61 @@ function bindPrefSubForm(sub) {
     const v = Object.fromEntries(new FormData(form))
     for (const k in v) v[k] = v[k].trim()
     const errEl = form.querySelector('.error')
+
+    if (sub.type === 'mcp') {
+      if (!v.name) { errEl.textContent = '请填写工具名称'; return }
+      if (!v.endpoint) { errEl.textContent = '请填写启动命令或端点 URL'; return }
+      const item = {
+        name: v.name,
+        transport: v.transport || 'stdio',
+        endpoint: v.endpoint,
+        desc: v.desc || '',
+        enabled: sub.id === 'new' ? true : customMcps[sub.id].enabled,
+        confirmWrite: !!form.elements.confirmWrite?.checked,
+      }
+      if (sub.id === 'new') customMcps.push(item)
+      else customMcps[sub.id] = item
+      prefSub = null
+      paintPrefs(sub.id === 'new' ? '已添加 MCP 工具 ' + v.name : '已保存 MCP 工具 ' + v.name)
+      return
+    }
+
+    if (sub.type === 'integration') {
+      if (sub.id === 'whatsapp') {
+        const wa = integrations.whatsapp
+        wa.chats.forEach((c, idx) => {
+          c.enabled = !!form.elements['chat_' + idx]?.checked
+        })
+        wa.projectIndex = Number(v.projectIndex)
+        wa.confirmOutbound = !!form.elements.confirmOutbound?.checked
+        prefSub = null
+        paintPrefs('已保存 WhatsApp 本机接入配置')
+        return
+      }
+      if (sub.id === 'asana') {
+        if (!v.token) { errEl.textContent = '请填写 Personal Access Token'; return }
+        integrations.asana.token = v.token
+        integrations.asana.pollSec = Number(v.pollSec) || 30
+        integrations.asana.scope = v.scope
+        integrations.asana.projectIndex = Number(v.projectIndex)
+        integrations.asana.confirmOutbound = !!form.elements.confirmOutbound?.checked
+        integrations.asana.shareMcp = !!form.elements.shareMcp?.checked
+        integrations.asana.connected = true
+        prefSub = null
+        paintPrefs('已保存 Asana 本机连接配置')
+        return
+      }
+      if (sub.id === 'github') {
+        integrations.github.repo = v.repo || 'lila-code/lila-code'
+        integrations.github.events = v.events
+        integrations.github.projectIndex = Number(v.projectIndex)
+        integrations.github.confirmOutbound = !!form.elements.confirmOutbound?.checked
+        integrations.github.connected = true
+        prefSub = null
+        paintPrefs('已保存 GitHub 本机连接配置')
+        return
+      }
+    }
 
     if (sub.type === 'role') {
       const index = sub.id === 'new' ? roles.length : sub.id
@@ -6690,7 +7487,6 @@ function search() {
     {
       label: '快捷操作',
       items: [
-        { act: 'new', icon: 'Plus', title: '新建子话题', tail: '⌘N' },
         ...(current ? [{ act: 'review', icon: 'FileText', title: '打开审阅面板', tail: '⌘I' }] : []),
         ...(hasTaskSummary(current) ? [{ act: 'showTask',icon:'Layers',title:'任务摘要',tail:'当前对话' }] : []),
         { act: 'sidebar', icon: 'PanelLeft', title: '展开 / 收起侧栏', tail: '⌘B' },
@@ -6707,21 +7503,21 @@ function search() {
       })),
     },
     {
-      label: '项目',
+      label: '项目群',
       items: projects.map((p, i) => ({
         act: 'project:' + i,
-        icon: 'Users',
+        icon: 'Hash',
         title: p.name,
         tail: p.branch || '目录',
       })),
     },
     {
-      label: '话题',
+      label: '专项任务',
       items: threads
         .filter((t) => !t.archived)
         .map((t) => ({
           act: convPath(t),
-          icon: 'MessageSquare',
+          icon: 'Task',
           title: t.title,
           tail: projects[t.project]?.name || '',
         })),
@@ -6826,6 +7622,23 @@ function applyScene(name) {
     emptyBackup = null
   }
 
+  if (name === 'intake') {
+    panel = !mobile.matches ? 'review' : ''
+    whatsappThread.reviewDetail = null
+    whatsappThread.closedGroups = {}
+    openThread(whatsappThread, true)
+    transcript.querySelector('.gate-list')?.scrollIntoView({ block: 'center' })
+    return
+  }
+  if (name === 'integrations') {
+    openPrefs(5)
+    return
+  }
+  if (name === 'home') {
+    panel = ''
+    openThread(roots[0] || null)
+    return
+  }
   if (['default', 'running', 'error', 'tests', 'context', 'gate', 'parallel', 'review', 'no-model', 'offline'].includes(name)) {
     const t = demoThread
     t.running = false
@@ -6858,7 +7671,10 @@ function applyScene(name) {
   }
   if (name === 'blank') {
     panel = ''
-    newTopic(Math.max(0, current?.project ?? 0))
+    const idx = projects.length
+    projects.push({ name: '新项目', repo: `${dataDir}/projects/new-project`, branch: '' })
+    roots.push(conversation(idx, '新项目 · 主群聊', [], { isPrimary: true }))
+    openThread(roots[idx])
   }
 }
 
@@ -6903,7 +7719,6 @@ function togglePane(name) {
 }
 function restore() {
   app.hidden = false
-  $('#dock').hidden = app.classList.contains('zoom')
 }
 
 /* ========== 动作分发中心 ========== */
@@ -7034,7 +7849,11 @@ function act(action, anchor) {
       break
     case 'scenes':
       show(
-        row('scene:default', 'MessageSquare', '完整对话 · 从头查看') +
+        row('scene:home', 'Hash', '项目主群聊 · 双来源自动接单') +
+          row('scene:intake', 'MessageCircle', 'WhatsApp 自动接单 · 外发审批') +
+          row('scene:integrations', 'Plug', '外部接入设置 · 本机连接器') +
+          '<hr>' +
+          row('scene:default', 'Layers', '完整专项任务 · 从头查看') +
           row('scene:running', 'Activity', '运行中补充与排队') +
           row('scene:error', 'ShieldAlert', '执行失败与重试') +
           '<hr>' +
@@ -7042,6 +7861,32 @@ function act(action, anchor) {
           row('scene:offline', 'Wifi', '本地服务断连'),
       )
       break
+    case 'sourceInfo': {
+      const s = current?.source
+      if (!s) break
+      const pm = platformMeta[s.platform] || { name: '外部平台', icon: 'Link2' }
+      show(
+        `<div class="title">${esc(pm.name)} 外部任务来源</div>` +
+          `<div style="padding:4px 10px 8px;font-size:12px;color:var(--muted);line-height:1.55;max-width:260px">
+            <div style="color:var(--foreground);font-weight:500">${esc(s.label)}</div>
+            <div>${esc(s.detail)}</div>
+            <div>最近同步：${esc(s.syncedAt || '刚刚')}</div>
+          </div><hr>` +
+          row('tab:5', 'Plug', '管理外部接入'),
+      )
+      break
+    }
+    case 'toggleOutboundEdit': {
+      const gate = (current?.gates || []).find(g => g.id === arg)
+      if (!gate || gate.status !== 'pending') break
+      gate.editingDraft = !gate.editingDraft
+      updateBlock('gates', gatesHtml(current))
+      sidePanel()
+      if (gate.editingDraft) {
+        document.querySelector(`[data-gate-draft="${gate.id}"]`)?.focus()
+      }
+      break
+    }
     case 'scene':
       applyScene(arg)
       break
@@ -7050,7 +7895,6 @@ function act(action, anchor) {
       break
     case 'hide':
       app.hidden = true
-      $('#dock').hidden = false
       break
     case 'zoom':
       app.classList.toggle('zoom')
@@ -7060,7 +7904,7 @@ function act(action, anchor) {
       show(row('tab:0', 'Settings', '设置…', '<kbd>⌘,</kbd>') + row('hide', 'Minus', '隐藏 Lila Code'))
       break
     case 'sys':
-      if (n === 0) show(row('new', 'Plus', '新话题', '<kbd>⌘N</kbd>') + row('addProject', 'FolderPlus', '新建项目…'))
+      if (n === 0) show(row('addProject', 'FolderPlus', '新建项目…'))
       if (n === 1) show(row('select', 'TextCursor', '全选草稿') + row('find', 'Search', '命令面板', '<kbd>⌘K</kbd>'))
       if (n === 2) viewMenu()
       if (n === 3) show(row('hide', 'Minus', '最小化') + row('zoom', 'Maximize2', '缩放窗口'))
@@ -7071,7 +7915,6 @@ function act(action, anchor) {
             ['命令面板 / 搜索', '⌘K'],
             ['查找当前对话', '⌘F'],
             ['运行中立即补充', '⌘↵'],
-            ['新话题', '⌘N'],
             ['展开 / 收起侧栏', '⌘B'],
             ['打开 / 关闭审阅', '⌘I'],
             ['打开设置', '⌘,'],
@@ -7104,9 +7947,12 @@ function act(action, anchor) {
       openThread(roots[n])
       break
     case 'projectMenu':
-      show(row('new:' + n, 'Plus', '新建子话题') + row('renameProject:' + n, 'Pencil', '重命名项目…') +
+      show(row('renameProject:' + n, 'Pencil', '重命名项目…') +
         row('showRepo:'+n,'ExternalLink','在访达中显示') +
         '<hr>'+row('removeProject:'+n,'Archive','移除项目…'))
+      break
+    case 'taskMenu':
+      show(row('renameTopic:' + n, 'Pencil', '重命名任务…') + row('archiveTopic:' + n, 'Archive', '归档任务'))
       break
     case 'showRepo':
       notify('模拟在访达中显示 · '+projects[n].repo)
@@ -7387,10 +8233,10 @@ function act(action, anchor) {
         syncDecisionButtons()
         if (gate.error) return notify(gate.error)
         const label = {
-          approved: allowed ? '已允许本次' : '已批准',
+          approved: gate.kind === 'outbound_approval' ? '已确认外发' : allowed ? '已允许本次' : '已批准',
           approved_session: '已允许本话题同类命令',
           revision_requested: '已退回修改',
-          rejected: '已拒绝',
+          rejected: gate.kind === 'outbound_approval' ? '已取消外发' : '已拒绝',
         }[decision]
         notify(`${label}：${gate.title}`)
       }, 280)
@@ -7485,9 +8331,8 @@ function act(action, anchor) {
       show(
         (hasTaskSummary(current) ? row('showTask','Layers','任务摘要') : '') +
         row('threadFind','Search','查找当前对话','<kbd>⌘F</kbd>') +
-        row('new', 'Plus', '新建子话题', '<kbd>⌘N</kbd>') +
           (threads.includes(current)
-            ? row('rename', 'Pencil', '重命名话题…') + row('putAway', 'Archive', '归档当前话题')
+            ? row('rename', 'Pencil', '重命名任务…') + row('putAway', 'Archive', '归档当前任务')
             : '') +
           row('roles', 'Users', '管理角色'),
       )
@@ -7567,10 +8412,26 @@ function act(action, anchor) {
     case 'copyCode':
       copyText(current.messages[n].codeBlock.code)
       break
-    case 'quote':
+    case 'quote': {
       if (!projects.length) return projectDialog()
-      newTopic(Math.max(0, current.project), messageText(current.messages[n]) + '\n')
+      const text = messageText(current.messages[n])
+      const title = Array.from(text.split('\n')[0].replace(/^[#*\-\s]+/, '')).slice(0, 16).join('') || '专项任务'
+      const projIdx = Math.max(0, current.project)
+      const t = conversation(projIdx, title, [
+        reply(text, current.messages[n].author ?? 0, { modelLabel: current.messages[n].modelLabel }),
+      ])
+      threads.unshift(t)
+      roots[projIdx].messages.push(
+        reply('已从主群聊拆出独立专项任务，点下方卡片进入协同推进。', 0, {
+          modelLabel: roleModelText(roles[0], false),
+          taskRef: t,
+        }),
+      )
+      openThread(t)
+      input.focus()
+      notify('已拆出专项任务：' + title)
       break
+    }
     case 'diagram':
       dialog('项目架构', diagram(true), 'wide')
       break
@@ -7667,6 +8528,129 @@ function configure(a, arg, n) {
       prefSub = { type: 'agent', id: n }
       paintPrefs()
       break
+    case 'prefIntegration':
+      prefSub = { type: 'integration', id: arg }
+      paintPrefs()
+      break
+    case 'prefAddApp':
+      prefSub = { type: 'addApp' }
+      paintPrefs()
+      break
+    case 'addBuiltinApp': {
+      const item = extraAppCatalog.find(x => x.id === arg)
+      if (item && !addedApps.some(a => a.id === item.id)) {
+        addedApps.push({ ...item, connected: true, projectIndex: 0 })
+        prefSub = null
+        paintPrefs('已接入 ' + item.name + '（本机连接器）')
+      }
+      break
+    }
+    case 'removeExtraApp':
+      if (addedApps[n]) {
+        const name = addedApps[n].name
+        addedApps.splice(n, 1)
+        paintPrefs('已移除 ' + name)
+      }
+      break
+    case 'prefMcp':
+      prefSub = { type: 'mcp', id: arg === 'new' ? 'new' : n }
+      paintPrefs()
+      break
+    case 'toggleMcp':
+      if (customMcps[n]) {
+        customMcps[n].enabled = !customMcps[n].enabled
+        paintPrefs((customMcps[n].enabled ? '已启用 ' : '已停用 ') + customMcps[n].name)
+      }
+      break
+    case 'removeMcp':
+      if (customMcps[n]) {
+        const name = customMcps[n].name
+        customMcps.splice(n, 1)
+        prefSub = null
+        paintPrefs('已删除 MCP 工具 ' + name)
+      }
+      break
+    case 'waDisconnect':
+      integrations.whatsapp.connected = false
+      paintPrefs('已断开本机 WhatsApp 关联设备')
+      break
+    case 'waPairDone':
+      integrations.whatsapp.connected = true
+      integrations.whatsapp.lastEvent = now()
+      paintPrefs('已完成本机设备扫码关联')
+      break
+    case 'connectGithub':
+      integrations.github.connected = true
+      paintPrefs('已检测到本机 gh CLI 登录态并启用接入')
+      break
+    case 'ghDisconnect':
+      integrations.github.connected = false
+      prefSub = null
+      paintPrefs('已停用 GitHub 自动接单')
+      break
+    case 'syncAsana':
+      integrations.asana.lastSync = '刚刚'
+      paintPrefs('已完成 Asana 增量同步 · 暂无新增未处理卡片')
+      break
+    case 'simIntake': {
+      const idNum = simCounter++
+      const newTask = conversation(
+        0,
+        `产品需求群 · 导出按钮加载态反馈 #${idNum}`,
+        [
+          {
+            intake: {
+              platform: 'whatsapp',
+              title: 'WhatsApp · 产品需求群',
+              meta: `${now()} · 聚合 12 秒窗口内 2 条消息`,
+              lines: ['导出大文件时按钮没反馈，同事以为没点上又连点了三次', '帮忙加个导出中的禁用态和进度提示'],
+            },
+          },
+          reply(
+            '已定位到导出按钮缺少提交锁，准备补充 `exporting` 加载态与防重复点击保护。',
+            0,
+            { modelLabel: 'GPT-5.4 · 高', reviewRequested: true },
+          ),
+        ],
+        {
+          source: {
+            platform: 'whatsapp',
+            label: 'WhatsApp · 产品需求群',
+            detail: `本机关联设备实时接收 · ${now()} 聚合 2 条连发消息`,
+            syncedAt: now(),
+          },
+          status: 'waiting_human',
+          gates: [
+            {
+              id: 'gate-sim-' + idNum,
+              kind: 'outbound_approval',
+              platform: 'whatsapp',
+              target: 'WhatsApp · 产品需求群',
+              title: '回复 WhatsApp · 产品需求群',
+              summary: '',
+              draftText: '收到，已定位到导出按钮缺少提交锁，正在补充加载态与防重复点击保护，修完后同步更新。',
+              approvalLabel: '已回复 WhatsApp · 产品需求群',
+              status: 'pending',
+              comment: '',
+            },
+          ],
+        },
+      )
+      threads.unshift(newTask)
+      roots[0].messages.push(
+        reply(
+          `${now()} 刚从 WhatsApp（产品需求群）自动接单并拆出专项任务，已在后台完成定位，等待你确认是否回复群聊：`,
+          0,
+          { modelLabel: 'GPT-5.4 · 高', taskRef: newTask },
+        ),
+      )
+      integrations.whatsapp.lastEvent = now()
+      prefs.close()
+      prefSub = null
+      openThread(newTask)
+      notify('已模拟接收 WhatsApp 消息并自动拆出专项任务')
+      break
+    }
     case 'defaultAccess':
       defaultAccess = n ? '可写' : '只读'
       paintPrefs('已更新新话题默认权限')
@@ -7882,7 +8866,7 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (modal.open || prefs.open || !(e.metaKey || e.ctrlKey)) return
-  const action = { k: 'find', b: 'sidebar', i: 'review', n: 'new', ',': 'tab:0' }[e.key.toLowerCase()]
+  const action = { k: 'find', b: 'sidebar', i: 'review', ',': 'tab:0' }[e.key.toLowerCase()]
   if (action) {
     e.preventDefault()
     hideMenu()
@@ -7891,6 +8875,16 @@ document.addEventListener('keydown', (e) => {
 })
 
 document.addEventListener('input', (e) => {
+  const draftId = e.target.dataset.gateDraft
+  if (draftId && current) {
+    const gate = current.gates.find((g) => g.id === draftId)
+    if (gate) {
+      gate.draftText = e.target.value
+      for (const el of document.querySelectorAll('[data-gate-draft]'))
+        if (el !== e.target && el.dataset.gateDraft === draftId) el.value = gate.draftText
+    }
+    return
+  }
   const id = e.target.dataset.gateComment
   if (!id || !current) return
   const gate = current.gates.find((g) => g.id === id)
@@ -7961,8 +8955,9 @@ for (const scene of location.hash.slice(1).split('/')) {
   else if (scene === 'roles') openPrefs(1)
   else if (scene === 'usage') openPrefs(3)
   else if (scene === 'skills') openPrefs(4)
-  else if (scene === 'appearance') openPrefs(5)
-  else if (['running', 'tests', 'context', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'empty', 'review'].includes(scene))
+  else if (scene === 'integrations') openPrefs(5)
+  else if (scene === 'appearance') openPrefs(6)
+  else if (['home', 'intake', 'default', 'running', 'tests', 'context', 'gate', 'parallel', 'error', 'offline', 'no-model', 'blank', 'empty', 'review'].includes(scene))
     applyScene(scene)
   else if (['new', 'members', 'find', 'addProject'].includes(scene)) act(scene)
 }
