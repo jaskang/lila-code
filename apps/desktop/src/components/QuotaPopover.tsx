@@ -1,6 +1,7 @@
 import { computed, Text, View } from "nsh";
 import { Button, Popover, Progress, Separator } from "nsh-longbridge";
-import { quota, quotaLoading, refreshQuota, selectedModelOption, openSettings } from "../store";
+import { lead, modelFor } from "../chat";
+import { openSettings, quota, quotaLoading, refreshQuota } from "../store";
 import type { QuotaBucket } from "../types";
 
 export function formatResetCountdown(iso?: string | null): string {
@@ -28,11 +29,11 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
   const toneClass = () =>
     pct() <= 5
       ? "text-destructive-foreground"
-      : pct() <= 20
+      : pct() < 20
         ? "text-warning-foreground"
         : "text-foreground";
   const barClass = () =>
-    pct() <= 5 ? "bg-destructive" : pct() <= 20 ? "bg-warning" : "bg-foreground/70";
+    pct() <= 5 ? "bg-destructive" : pct() < 20 ? "bg-warning" : "bg-foreground/75";
   const resetText = () => formatResetCountdown(props.bucket().reset_time);
 
   return (
@@ -46,31 +47,50 @@ export function QuotaMeterRow(props: { bucket: () => QuotaBucket }) {
           <Text class={`text-xs font-medium ${toneClass()}`}>{pct()}%</Text>
         </View>
       </View>
-      <Progress value={pct()} trackClass="h-1" indicatorClass={barClass()} />
+      <Progress value={pct()} trackClass="h-1.5" indicatorClass={barClass()} />
     </View>
   );
 }
 
+/**
+ * Sidebar footer subscription indicator matching prototype .quota-button:
+ * Always bound to the Lead assistant's local subscription provider and displays
+ * its minimum remaining percentage across windows (<20% amber).
+ */
 export function QuotaPopover() {
-  const summaryLabel = computed(() => {
+  const leadSummary = computed<{ provider: string; pct: number | null }>(() => {
     const q = quota();
-    if (!q) return "额度";
-    const activeModel = selectedModelOption();
-    if (activeModel?.runtime === "codex" && q.codex.available) {
-      const b = q.codex.groups[0]?.buckets[0];
-      if (b) return `Codex ${Math.round(b.remaining_fraction * 100)}%`;
+    if (!q) return { provider: "额度", pct: null };
+    const leadRuntime = modelFor(lead())?.runtime;
+
+    const minPct = (groups: Array<{ buckets: QuotaBucket[] }>): number | null => {
+      const vals = groups.flatMap((g) => g.buckets.map((b) => Math.round(b.remaining_fraction * 100)));
+      return vals.length > 0 ? Math.min(...vals) : null;
+    };
+
+    if (leadRuntime === "codex" && q.codex.available) {
+      const pct = minPct(q.codex.groups);
+      if (pct !== null) return { provider: "Codex", pct };
     }
-    if (q.agy.available) {
-      const b5h =
-        q.agy.groups[0]?.buckets.find((b) => b.window === "5h") ?? q.agy.groups[0]?.buckets[0];
-      if (b5h) return `AGY ${Math.round(b5h.remaining_fraction * 100)}%`;
+    if (leadRuntime === "agy" && q.agy.available) {
+      const pct = minPct(q.agy.groups);
+      if (pct !== null) return { provider: "Antigravity", pct };
     }
     if (q.codex.available) {
-      const b = q.codex.groups[0]?.buckets[0];
-      if (b) return `Codex ${Math.round(b.remaining_fraction * 100)}%`;
+      const pct = minPct(q.codex.groups);
+      if (pct !== null) return { provider: "Codex", pct };
     }
-    return "额度";
+    if (q.agy.available) {
+      const pct = minPct(q.agy.groups);
+      if (pct !== null) return { provider: "Antigravity", pct };
+    }
+    return { provider: "额度", pct: null };
   });
+
+  const lowQuota = () => {
+    const p = leadSummary().pct;
+    return p !== null && p < 20;
+  };
 
   return (
     <Popover
@@ -79,21 +99,33 @@ export function QuotaPopover() {
       trigger={
         <Button
           variant="ghost"
-          size="xs"
+          size="sm"
           loading={quotaLoading()}
-          icon={summaryLabel() === "额度" ? "activity" : undefined}
-          iconOnly={summaryLabel() === "额度"}
-          accessibilityLabel="查看额度"
-          tooltip="查看额度"
-          class="text-muted-foreground"
+          accessibilityLabel="订阅额度"
+          class="px-2 text-[13px] font-medium text-muted-foreground"
         >
-          {summaryLabel()}
+          <View class="flex-row items-center gap-1.5">
+            <View
+              class={`h-2 w-2 rounded-full ${
+                leadSummary().pct === null
+                  ? "bg-muted-foreground/50"
+                  : lowQuota()
+                    ? "bg-warning"
+                    : "bg-success"
+              }`}
+            />
+            <Text class={lowQuota() ? "text-[13px] font-medium text-warning-foreground" : "text-[13px] font-medium text-muted-foreground"}>
+              {leadSummary().pct !== null
+                ? `${leadSummary().provider} ${leadSummary().pct}%`
+                : leadSummary().provider}
+            </Text>
+          </View>
         </Button>
       }
     >
-      <View class="w-[272px] gap-3.5 p-1">
+      <View class="w-[280px] gap-3.5 p-1">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-foreground">额度周期</Text>
+          <Text class="text-xs font-semibold text-foreground">订阅额度</Text>
           <Button
             variant="ghost"
             size="xs"
@@ -148,7 +180,7 @@ export function QuotaPopover() {
           iconEnd="arrow-right"
           onPress={() => openSettings("usage")}
         >
-          完整用量统计
+          查看用量与额度
         </Button>
       </View>
     </Popover>

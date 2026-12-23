@@ -61,8 +61,8 @@ impl LilaHost {
 
         match probe_core_status(addr, &token) {
             CoreProbe::Ready => return "running".to_string(),
-            CoreProbe::AuthMismatch => {
-                // An older `lila serve` process is occupying the port with a stale token.
+            CoreProbe::Stale => {
+                // An older `lila serve` process is occupying the port with a stale token or API.
                 stop_stale_lila_daemon(port);
                 let wait_deadline = Instant::now() + Duration::from_secs(2);
                 while Instant::now() < wait_deadline {
@@ -199,7 +199,7 @@ impl LilaHost {
 
 enum CoreProbe {
     Ready,
-    AuthMismatch,
+    Stale,
     Down,
 }
 
@@ -210,9 +210,9 @@ fn probe_core_status(addr: SocketAddr, token: &str) -> CoreProbe {
     if health_code != 200 {
         return CoreProbe::Down;
     }
-    match http_get_status(addr, "/v1/profiles", Some(token)) {
+    match http_get_status(addr, "/v1/workspace", Some(token)) {
         Some(200) => CoreProbe::Ready,
-        Some(401) => CoreProbe::AuthMismatch,
+        Some(401 | 404) => CoreProbe::Stale,
         _ => CoreProbe::Down,
     }
 }
@@ -360,11 +360,19 @@ fn locate_lila_bin() -> Option<PathBuf> {
         }
     }
     if let Some(root) = locate_repo_root() {
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
         for rel in ["target/release/lila", "target/debug/lila"] {
             let candidate = root.join(rel);
             if candidate.is_file() {
-                return Some(candidate);
+                let mtime = std::fs::metadata(&candidate)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                candidates.push((mtime, candidate));
             }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((_, newest)) = candidates.into_iter().next() {
+            return Some(newest);
         }
     }
     // Fallback to PATH lookup

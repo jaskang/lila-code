@@ -6,31 +6,31 @@ import { api, CORE_PORT, setCoreToken, startEventLoop } from "./api";
 import type { SettingsTab } from "./settings";
 import type {
   AccessLevel,
-  ChatRole,
-  RelayFailure,
-  Space,
-  SpaceProject,
-  RelayProgress,
-  AgentProfile,
   ArtifactDiffResponse,
   ArtifactSummary,
   ArtifactVersion,
   ArtifactVersionSummary,
+  ChatRole,
+  ContextUsage,
+  DraftAttachment,
   EventEnvelope,
   GateStatus,
   GitDiffResponse,
   HumanGate,
   LocalAgentStatus,
+  MessageQuote,
   ModelFamily,
   ModelOption,
-  ModelProviderView,
   Project,
-  ProviderKind,
-  ProviderTestResult,
+  QueuedMessage,
   QuotaSnapshot,
+  RelayFailure,
+  RelayProgress,
+  RepoFileEntry,
   RuntimePathsResponse,
   SkillContentResponse,
   SkillSummary,
+  SpaceProject,
   StreamEntry,
   Task,
   UsageRange,
@@ -40,7 +40,7 @@ import type {
 } from "./types";
 
 export type AppMode = "workspace" | "settings";
-export type RightTab = "members" | "artifacts" | "diff" | "whiteboard";
+export type RightTab = "members" | "review";
 export type ThemeChoice = "system" | "light" | "dark";
 
 let entryCounter = 1;
@@ -48,79 +48,126 @@ const nextEntryId = () => `e-${entryCounter++}`;
 
 export const appMode = signal<AppMode>("workspace");
 export const settingsTab = signal<SettingsTab>("models");
+export const settingsDirty = signal<boolean>(false);
+export const settingsUnsavedAction = signal<(() => void) | null>(null);
+
+export function guardSettingsLeave(action: () => void) {
+  if (settingsDirty()) {
+    settingsUnsavedAction.set(() => action);
+    return;
+  }
+  action();
+}
+
 export function openSettings(tab: SettingsTab) {
-  batch(() => {
-    settingsTab.set(tab);
-    appMode.set("settings");
+  const go = () => {
+    batch(() => {
+      settingsTab.set(tab);
+      appMode.set("settings");
+    });
+  };
+  if (appMode() === "settings" && settingsTab() !== tab) {
+    guardSettingsLeave(go);
+  } else {
+    go();
+  }
+}
+
+export function closeSettings() {
+  guardSettingsLeave(() => {
+    appMode.set("workspace");
   });
 }
 
 export const sidebarOpen = signal<boolean>(true);
 export const rightPaneOpen = signal<boolean>(false);
-export const rightTab = signal<RightTab>("artifacts");
+export const rightTab = signal<RightTab>("review");
 export const commandPaletteOpen = signal<boolean>(false);
+export const findBarOpen = signal<boolean>(false);
+export const findQuery = signal<string>("");
 export const themeChoice = signal<ThemeChoice>("system");
+export const defaultNewTaskAccess = signal<AccessLevel>("workspace");
 export const showThoughts = signal<boolean>(false);
 
 export const coreConnected = signal<boolean>(false);
 export const coreBootNote = signal<string>("正在启动本地 Core…");
 export const latestSeq = signal<number>(0);
 
-export const spaceId = signal("work");
-export const spaces = signal<Space[]>([]);
 export const projects = signal<SpaceProject[]>([]);
 export const roles = signal<ChatRole[]>([]);
+export const tasks = signal<Task[]>([]);
 export const relays = signal<Record<string, RelayProgress>>({});
 export const failures = signal<Record<string, RelayFailure>>({});
 export const activity = signal<Record<string, WorkerStatus>>({});
-export const overview = computed(() => projects().find((p) => p.overview));
+export const queues = signal<Record<string, QueuedMessage[]>>({});
+
+export const selectedProjectId = signal<string | null>(null);
+export const selectedTaskId = signal<string | null>(null);
 export const focusGate = signal("");
+export const focusMessageId = signal("");
+
+// Composer per-task draft state
 export const draftText = signal("");
-export const mentions = signal<string[]>([]);
-export const transferTo = signal("");
-const drafts = new Map<
-  string,
-  { text: string; ids: string[]; skill: string | null; transfer: string; access: AccessLevel }
->();
+export const draftResponderId = signal<string | null>(null);
+export const attachedSkill = signal<string | null>(null);
+export const draftReferences = signal<string[]>([]);
+export const draftAttachments = signal<DraftAttachment[]>([]);
+export const draftQuote = signal<MessageQuote | null>(null);
+export const selectedAccessLevel = signal<AccessLevel>("workspace");
+export const composerRevision = signal<number>(0);
+
+interface SavedDraft {
+  text: string;
+  responderId: string | null;
+  skill: string | null;
+  references: string[];
+  attachments: DraftAttachment[];
+  quote: MessageQuote | null;
+  access: AccessLevel;
+}
+const drafts = new Map<string, SavedDraft>();
+
+// Per-task UI memory (whiteboard collapse, scroll offset, review comments)
+export const whiteboardOpenByTask = signal<Record<string, boolean>>({});
+export const scrollOffsetByTask = new Map<string, number>();
+export const reviewModalGate = signal<HumanGate | null>(null);
+export const reviewModalArtifactName = signal<string | null>(null);
+export const lightboxState = signal<{ items: Array<{ name: string; src: string }>; index: number } | null>(null);
+export const diffFocusFile = signal<string | null>(null);
+
 export type DialogKind =
-  | "space"
   | "project"
-  | "roles"
-  | "role"
-  | "removeRole"
-  | "archive"
+  | "renameProject"
   | "removeProject"
+  | "renameTask"
   | "removeTopic"
-  | "rename"
   | "pending"
-  | "share"
-  | "quote";
+  | "fullAccessConfirm";
 export const modal = signal<DialogKind | null>(null);
 export const dialogId = signal("");
 export function dialog(kind: DialogKind, id = "") {
   dialogId.set(id);
   modal.set(kind);
 }
+
 export function report(err: unknown) {
   toast(err instanceof Error ? err.message : String(err));
 }
+
 export function togglePanel(members = false) {
   if (rightPaneOpen() && (rightTab() === "members") === members) {
     rightPaneOpen.set(false);
     return;
   }
-  rightTab.set(members ? "members" : "artifacts");
+  rightTab.set(members ? "members" : "review");
   rightPaneOpen.set(true);
   const id = selectedTaskId();
   if (id && !members) void loadTaskDetails(id);
 }
 
-export const selectedProjectId = signal<string | null>(null);
-export const tasks = signal<Task[]>([]);
-export const selectedTaskId = signal<string | null>(null);
-
 export const workers = signal<WorkerSession[]>([]);
 export const workerStreams = signal<Record<string, StreamEntry[]>>({});
+export const systemEntries = signal<StreamEntry[]>([]);
 
 export const artifacts = signal<ArtifactSummary[]>([]);
 export const selectedArtifactName = signal<string | null>(null);
@@ -130,14 +177,13 @@ export const artifactCompareFrom = signal<number | null>(null);
 export const selectedArtifactDiff = signal<ArtifactDiffResponse | null>(null);
 export const showArtifactDiff = signal<boolean>(false);
 export const gitDiff = signal<GitDiffResponse | null>(null);
+export const taskFiles = signal<RepoFileEntry[]>([]);
+export const contextUsage = signal<ContextUsage | null>(null);
 
 export const gates = signal<HumanGate[]>([]);
 export const skills = signal<SkillSummary[]>([]);
 export const mcpTools = signal<Array<{ name: string; description: string }>>([]);
 
-export const profiles = signal<AgentProfile[]>([]);
-export const providers = signal<ModelProviderView[]>([]);
-export const providerTestResults = signal<Record<string, ProviderTestResult>>({});
 export const localAgents = signal<LocalAgentStatus[]>([]);
 export const localAgentsLoading = signal<boolean>(false);
 export const runtimePaths = signal<RuntimePathsResponse | null>(null);
@@ -150,12 +196,23 @@ export const usageSummary = signal<UsageSummary | null>(null);
 export const selectedModelKey = signal<string>("");
 export const selectedEffort = signal<string>("high");
 export const selectedFastMode = signal<boolean>(false);
-export const selectedAccessLevel = signal<AccessLevel>("workspace");
-export const attachedSkill = signal<string | null>(null);
 
 export const activeProject = computed(() => projects().find((p) => p.id === selectedProjectId()));
+export const activeTask = computed(() => tasks().find((t) => t.id === selectedTaskId()) ?? null);
 export const pending = computed(() => gates().filter((g) => g.status === "pending"));
-export const draftKey = computed(() => selectedTaskId() ?? "new-" + selectedProjectId());
+export const failedTaskIds = computed(() => {
+  const ids = new Set<string>();
+  for (const [tid] of Object.entries(failures())) ids.add(tid);
+  for (const [tid, st] of Object.entries(activity())) {
+    if (st === "failed") ids.add(tid);
+  }
+  return Array.from(ids).filter((id) =>
+    tasks().some((t) => t.id === id && t.status !== "archived"),
+  );
+});
+export const attentionCount = computed(() => pending().length + failedTaskIds().length);
+export const draftKey = computed(() => selectedTaskId() ?? "empty");
+export const currentQueue = computed(() => queues()[selectedTaskId() ?? ""] ?? []);
 
 const EFFORT_RANK: Record<string, number> = {
   low: 0,
@@ -222,7 +279,7 @@ export function formatEffortDescription(effort: string): string {
     case "max":
       return "Max · 最大深度";
     case "ultra":
-      return "Ultra · 极限推理与自主拆解";
+      return "Ultra · 极限推理";
     default:
       return effort;
   }
@@ -230,6 +287,7 @@ export function formatEffortDescription(effort: string): string {
 
 const AGY_EFFORT_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Max|Ultra)\)\s*$/i;
 
+// Strictly local coding agents only (codex / agy) — zero bare API providers.
 export const modelFamilies = computed<ModelFamily[]>(() => {
   const out: ModelFamily[] = [];
   for (const agent of localAgents()) {
@@ -318,23 +376,6 @@ export const modelFamilies = computed<ModelFamily[]>(() => {
       }
     }
   }
-  for (const prov of providers()) {
-    if (!prov.enabled) continue;
-    out.push({
-      key: `api:${prov.id}:${prov.default_model}`,
-      runtime: "api-provider",
-      displayName: `${prov.name} · ${prov.default_model}`,
-      description: prov.base_url || null,
-      groupLabel: "API 服务商",
-      providerId: prov.id,
-      efforts: [],
-      defaultEffort: null,
-      effortToModelId: {},
-      baseModelId: prov.default_model,
-      supportsFast: false,
-      fastServiceTier: null,
-    });
-  }
   return out;
 });
 
@@ -342,7 +383,6 @@ function findFamilyByKeyOrModel(list: ModelFamily[], key: string): ModelFamily |
   if (!key) return list[0] ?? null;
   const direct = list.find((f) => f.key === key);
   if (direct) return direct;
-  // Backward compatibility if a concrete model key like "agy:gemini-4-neon-high" was persisted
   const sep = key.indexOf(":");
   if (sep > 0) {
     const rt = key.slice(0, sep);
@@ -366,7 +406,6 @@ export const effectiveEffort = computed<string | null>(() => {
   if (!fam || fam.efforts.length === 0) return null;
   const cur = selectedEffort().toLowerCase();
   if (fam.efforts.includes(cur)) return cur;
-  // Pick closest rank if switching between models with different effort ladders
   const targetRank = EFFORT_RANK[cur] ?? 2;
   let best = fam.defaultEffort ?? fam.efforts[0];
   let bestDist = 999;
@@ -411,7 +450,7 @@ export const selectedModelOption = computed<ModelOption | null>(() => {
     fastMode: fast,
     serviceTier,
     groupLabel: fam.groupLabel,
-    providerId: fam.providerId ?? null,
+    providerId: null,
   };
 });
 
@@ -431,7 +470,7 @@ export const availableModels = computed<ModelOption[]>(() => {
       fastMode: false,
       serviceTier: null,
       groupLabel: fam.groupLabel,
-      providerId: fam.providerId ?? null,
+      providerId: null,
     };
   });
 });
@@ -442,7 +481,6 @@ export function selectModelByKey(key: string) {
   selectedModelKey.set(nextKey);
   void Storage.setItem("lila.modelKey", nextKey).catch(() => {});
   if (fam) {
-    // Keep current effort if supported; otherwise snap gracefully to family default
     if (fam.efforts.length > 0 && !fam.efforts.includes(selectedEffort().toLowerCase())) {
       const nextEff = fam.defaultEffort ?? fam.efforts[0];
       selectedEffort.set(nextEff);
@@ -460,6 +498,11 @@ export function setReasoningEffort(effort: string) {
 export function setFastMode(enabled: boolean) {
   selectedFastMode.set(enabled);
   void Storage.setItem("lila.fastMode", enabled ? "1" : "0").catch(() => {});
+}
+
+export function setDefaultNewTaskAccess(access: AccessLevel) {
+  defaultNewTaskAccess.set(access);
+  void Storage.setItem("lila.defaultAccess", access).catch(() => {});
 }
 
 let stopWs: (() => void) | null = null;
@@ -506,28 +549,27 @@ export async function requestNotificationPermissionIfNeeded() {
       await Notifications.requestPermission();
     }
   } catch {
-    // ignore in unsigned/headless runs
+    // ignore
   }
 }
 
 export async function bootApp() {
-  const [savedTheme, savedModel, savedEffort, savedFast] = await Promise.all([
+  const [savedTheme, savedModel, savedEffort, savedFast, savedAccess] = await Promise.all([
     Storage.getItem("lila.theme").catch(() => null),
     Storage.getItem("lila.modelKey").catch(() => null),
     Storage.getItem("lila.effort").catch(() => null),
     Storage.getItem("lila.fastMode").catch(() => null),
+    Storage.getItem("lila.defaultAccess").catch(() => null),
   ]);
   if (savedTheme === "system" || savedTheme === "light" || savedTheme === "dark") {
     themeChoice.set(savedTheme);
   }
-  if (savedModel) {
-    selectedModelKey.set(savedModel);
-  }
-  if (savedEffort) {
-    selectedEffort.set(savedEffort);
-  }
-  if (savedFast === "1") {
-    selectedFastMode.set(true);
+  if (savedModel) selectedModelKey.set(savedModel);
+  if (savedEffort) selectedEffort.set(savedEffort);
+  if (savedFast === "1") selectedFastMode.set(true);
+  if (savedAccess === "read-only" || savedAccess === "workspace" || savedAccess === "full") {
+    defaultNewTaskAccess.set(savedAccess);
+    selectedAccessLevel.set(savedAccess);
   }
   setColorScheme(themeChoice());
   coreBootNote.set("正在检查本地 lila-core 服务…");
@@ -545,8 +587,6 @@ export async function bootApp() {
 
   await refreshBootstrap();
 
-  // Anchor WS stream at current health.latest_seq after initial transcript hydration
-  // so old historical token chunks are not replayed twice over WebSocket.
   if (latestSeq() === 0) {
     const h = await api.health().catch(() => null);
     if (h && typeof h.latest_seq === "number") {
@@ -570,91 +610,107 @@ export async function bootApp() {
   );
 }
 
-let snapshotVersion = 0,
-  navigationVersion = 0,
-  detailsVersion = 0,
-  documentVersion = 0;
+let snapshotVersion = 0;
+let navigationVersion = 0;
+let detailsVersion = 0;
+let documentVersion = 0;
 let pinned = false;
 const lastBoundary = new Map<string, number>();
+
 function acceptGates(all: HumanGate[]) {
   const ids = new Set(tasks().map((t) => t.id));
   gates.set(all.filter((g) => ids.has(g.task_id)));
   updateDockBadge(all);
 }
 
-export async function syncSpace(id = spaceId(), target?: string) {
-  const navigating = id !== spaceId() || !!target;
+export async function syncWorkspace(targetTaskId?: string) {
+  const navigating = !!targetTaskId;
   const nav = navigating ? ++navigationVersion : navigationVersion;
   const version = ++snapshotVersion;
-  const [data, gts] = await Promise.all([api.snapshot(id), api.listGates(undefined, false)]);
-  if (
-    nav !== navigationVersion ||
-    (!navigating && (version !== snapshotVersion || id !== spaceId()))
-  )
-    return;
+  const [data, gts] = await Promise.all([api.workspace(), api.listGates(undefined, false)]);
+  if (nav !== navigationVersion || (!navigating && version !== snapshotVersion)) return;
   if (navigating) snapshotVersion++;
-  const changed = id !== spaceId();
+
+  const visibleProjects = data.projects.filter((p) => !p.overview);
   const preferred =
-    data.projects.find((p) => p.id === selectedProjectId()) ??
-    data.projects.find((p) => !p.overview) ??
-    data.projects[0];
+    visibleProjects.find((p) => p.id === selectedProjectId()) ?? visibleProjects[0] ?? null;
   const current = selectedTaskId();
-  const needOpen =
-    changed ||
-    !!target ||
-    (current
-      ? !data.tasks.some((t) => t.id === current && t.status !== "archived")
-      : !data.projects.some((p) => p.id === selectedProjectId()));
+  const currentValid =
+    !!current && data.tasks.some((t) => t.id === current && t.status !== "archived");
+
   batch(() => {
-    spaceId.set(id);
     roles.set(data.roles);
-    projects.set(data.projects);
+    projects.set(visibleProjects);
     tasks.set(data.tasks);
     failures.set(data.failures ?? {});
-    relays.set(data.relays);
-    activity.set(data.activity);
+    relays.set(data.relays ?? {});
+    activity.set(data.activity ?? {});
+    queues.set(data.queues ?? {});
     acceptGates(gts);
-    if (needOpen && preferred) openChat(target ?? preferred.chat_id);
+    if (visibleProjects.length === 0) {
+      selectedProjectId.set(null);
+      selectedTaskId.set(null);
+    } else if (targetTaskId) {
+      openChat(targetTaskId);
+    } else if (!currentValid && preferred) {
+      openChat(preferred.chat_id);
+    }
   });
 }
 
-function navigate(pid: string, tid: string | null) {
-  const old = draftKey();
-  drafts.set(old, {
+function saveCurrentDraft() {
+  const key = draftKey();
+  if (!key || key === "empty") return;
+  drafts.set(key, {
     text: draftText(),
-    ids: mentions(),
+    responderId: draftResponderId(),
     skill: attachedSkill(),
-    transfer: transferTo(),
+    references: [...draftReferences()],
+    attachments: [...draftAttachments()],
+    quote: draftQuote(),
     access: selectedAccessLevel(),
   });
-  const draft = drafts.get(tid ?? "new-" + pid);
-  const access =
-    draft?.access ?? (tid ? failures()[tid]?.access : undefined) ?? selectedAccessLevel();
+}
+
+function navigate(pid: string, tid: string) {
+  if (selectedTaskId() === tid && appMode() === "workspace") return;
+  saveCurrentDraft();
+  const saved = drafts.get(tid);
+  const access = saved?.access ?? failures()[tid]?.access ?? defaultNewTaskAccess();
   detailsVersion++;
   documentVersion++;
   pinned = false;
   lastBoundary.clear();
   focusGate.set("");
+  focusMessageId.set("");
   batch(() => {
     appMode.set("workspace");
     modal.set(null);
+    findBarOpen.set(false);
+    findQuery.set("");
     rightPaneOpen.set(false);
     selectedProjectId.set(pid);
     selectedTaskId.set(tid);
     workers.set([]);
     workerStreams.set({});
+    systemEntries.set([]);
     selectedArtifactName.set(null);
     selectedArtifactVersion.set(null);
     selectedArtifactVersions.set([]);
     artifacts.set([]);
     gitDiff.set(null);
+    taskFiles.set([]);
+    contextUsage.set(null);
     selectedArtifactDiff.set(null);
     showArtifactDiff.set(false);
     selectedAccessLevel.set(access);
-    draftText.set(draft?.text ?? "");
-    mentions.set(draft?.ids ?? []);
-    attachedSkill.set(draft?.skill ?? null);
-    transferTo.set(draft?.transfer ?? "");
+    draftText.set(saved?.text ?? "");
+    draftResponderId.set(saved?.responderId ?? null);
+    attachedSkill.set(saved?.skill ?? null);
+    draftReferences.set(saved?.references ?? []);
+    draftAttachments.set(saved?.attachments ?? []);
+    draftQuote.set(saved?.quote ?? null);
+    composerRevision.set(composerRevision() + 1);
     skills.set([]);
   });
   void api
@@ -663,54 +719,48 @@ function navigate(pid: string, tid: string | null) {
       if (selectedProjectId() === pid) skills.set(s);
     })
     .catch(report);
-  if (tid) void loadTaskDetails(tid);
+  void loadTaskDetails(tid);
 }
 
 export function openChat(id: string, gateId = "") {
-  const t = tasks().find((t) => t.id === id);
+  const t = tasks().find((item) => item.id === id);
   if (!t) return;
   navigate(t.project_id, id);
-  focusGate.set(gateId);
+  if (gateId) focusGate.set(gateId);
 }
 
-export function newTopic(pid = selectedProjectId(), quote = "") {
-  if (!pid || pid === overview()?.id) {
-    dialog("project");
-    return;
-  }
-  navigate(pid, null);
-  if (quote) draftText.set((draftText() ? draftText() + "\n" : "") + "引用消息\n" + quote + "\n\n");
-}
-
-export function clearDraft(key: string, text: string) {
+export function clearDraft(key: string, expectedText?: string) {
   if (key === draftKey()) {
-    if (draftText() === text) {
-      draftText.set("");
-      mentions.set([]);
-      attachedSkill.set(null);
-      transferTo.set("");
+    if (expectedText === undefined || draftText() === expectedText) {
+      batch(() => {
+        draftText.set("");
+        attachedSkill.set(null);
+        draftReferences.set([]);
+        draftAttachments.set([]);
+        draftQuote.set(null);
+        composerRevision.set(composerRevision() + 1);
+      });
     }
-  } else if (drafts.get(key)?.text === text) drafts.delete(key);
+  } else {
+    const saved = drafts.get(key);
+    if (saved && (expectedText === undefined || saved.text === expectedText)) {
+      drafts.delete(key);
+    }
+  }
 }
 
 export async function refreshBootstrap() {
   try {
-    const [all, profs, provs, paths, toolsResp] = await Promise.all([
-      api.spaces(),
-      api.listProfiles(),
-      api.listProviders(),
+    const [paths, toolsResp] = await Promise.all([
       api.getRuntimePaths().catch(() => null),
       api.listMcpTools().catch(() => ({ tools: [] })),
     ]);
     batch(() => {
       coreConnected.set(true);
-      spaces.set(all);
-      profiles.set(profs);
-      providers.set(provs);
       if (paths) runtimePaths.set(paths);
       mcpTools.set(toolsResp.tools);
     });
-    await syncSpace();
+    await syncWorkspace();
     const tid = selectedTaskId();
     if (tid) await loadTaskDetails(tid);
     void refreshQuota(false);
@@ -726,31 +776,47 @@ export async function loadTaskDetails(taskId: string) {
   if (taskId !== selectedTaskId()) return;
   const version = ++detailsVersion;
   try {
-    const [ws, arts, gts, diff, transcript] = await Promise.all([
+    const [ws, arts, gts, diff, transcript, ctx, queueList, files] = await Promise.all([
       api.listWorkers(taskId),
       api.listArtifacts(taskId),
       api.listGates(undefined, false),
       api.taskGitDiff(taskId).catch(() => null),
       api.getTaskTranscript(taskId),
+      api.getContextUsage(taskId).catch(() => null),
+      api.listQueue(taskId).catch(() => []),
+      api.listTaskFiles(taskId).catch(() => []),
     ]);
 
     if (selectedTaskId() !== taskId || version !== detailsVersion) return;
 
     const hydratedByWorker: Record<string, StreamEntry[]> = {};
+    const sysItems: StreamEntry[] = [];
 
     for (const item of transcript) {
-      const arr = hydratedByWorker[item.worker_id] ?? [];
-      arr.push({
+      const entry: StreamEntry = {
         id: item.id,
         seq: item.seq,
+        workerId: item.worker_id || undefined,
         role: item.role,
         text: item.text,
         isThought: item.is_thought,
         isTool: item.is_tool,
         isError: item.is_error,
         toolDetail: item.tool_detail ?? null,
-      });
-      hydratedByWorker[item.worker_id] = arr;
+        entryKind: item.entry_kind ?? null,
+        metadata: item.metadata ?? null,
+      };
+      if (
+        !item.worker_id ||
+        item.entry_kind === "task_card" ||
+        item.entry_kind === "context_cleared"
+      ) {
+        sysItems.push(entry);
+      } else {
+        const arr = hydratedByWorker[item.worker_id] ?? [];
+        arr.push(entry);
+        hydratedByWorker[item.worker_id] = arr;
+      }
     }
 
     batch(() => {
@@ -758,14 +824,18 @@ export async function loadTaskDetails(taskId: string) {
       artifacts.set(arts);
       acceptGates(gts);
       gitDiff.set(diff);
+      contextUsage.set(ctx);
+      taskFiles.set(files);
+      queues.set({ ...queues(), [taskId]: queueList });
+      systemEntries.set(sysItems);
 
-      // Hydrate worker streams from persisted transcript
       const nextStreams = { ...workerStreams() };
       for (const w of ws) {
-        const saved = hydratedByWorker[w.id] ?? [],
-          current = nextStreams[w.id] ?? [];
-        if ((current[current.length - 1]?.seq ?? 0) <= (saved[saved.length - 1]?.seq ?? 0))
+        const saved = hydratedByWorker[w.id] ?? [];
+        const current = nextStreams[w.id] ?? [];
+        if ((current[current.length - 1]?.seq ?? 0) <= (saved[saved.length - 1]?.seq ?? 0)) {
           nextStreams[w.id] = saved;
+        }
       }
       workerStreams.set(nextStreams);
     });
@@ -781,8 +851,9 @@ export async function loadTaskDetails(taskId: string) {
         await selectArtifact(taskId, target.name, target.latest_version);
       } else if (pinned) {
         const versions = await api.listArtifactVersions(taskId, target.name);
-        if (version === detailsVersion && selectedArtifactName() === target.name)
+        if (version === detailsVersion && selectedArtifactName() === target.name) {
           selectedArtifactVersions.set(versions);
+        }
       }
     } else {
       batch(() => {
@@ -848,40 +919,6 @@ export async function compareArtifactWithVersion(fromVersion: number) {
   }
 }
 
-export async function saveHumanArtifactEdit(
-  name: string,
-  content: string,
-  changeSummary?: string,
-  baseVersion?: number,
-): Promise<boolean> {
-  const tid = selectedTaskId();
-  if (!tid) return false;
-  try {
-    if (baseVersion && artifacts().find((a) => a.name === name)?.latest_version !== baseVersion) {
-      toast("文档已更新，请复制草稿后打开最新版再合并");
-      return false;
-    }
-    const res = await api.writeArtifact(
-      tid,
-      name,
-      content,
-      "human",
-      changeSummary?.trim() || "人工编辑修订",
-      baseVersion,
-    );
-    const arts = await api.listArtifacts(tid);
-    if (tid !== selectedTaskId()) return true;
-    artifacts.set(arts);
-    await selectArtifact(tid, name, res.version.version);
-    showArtifactDiff.set(false);
-    toast(`已保存 ${name} v${res.version.version}`);
-    return true;
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-    return false;
-  }
-}
-
 export async function readSkillPreview(name: string): Promise<SkillContentResponse | null> {
   try {
     return await api.readSkill(name, selectedProjectId() ?? undefined);
@@ -920,7 +957,6 @@ export async function refreshLocalAgents(force: boolean) {
   try {
     const list = await api.listLocalAgents(force);
     localAgents.set(list);
-    // Ensure a valid discovered model family is selected once local agents load
     const cur = selectedModelKey();
     const families = modelFamilies();
     if (families.length > 0 && !findFamilyByKeyOrModel(families, cur)) {
@@ -949,11 +985,14 @@ export async function pickAndAddProject(): Promise<Project | null> {
   return addProjectPath(folder);
 }
 
-export async function addProjectPath(rootPath: string): Promise<Project | null> {
-  const sid = spaceId();
+export async function addProjectPath(
+  rootPath: string,
+  name?: string,
+  createIfMissing = false,
+): Promise<Project | null> {
   try {
-    const p = await api.addProject(sid, undefined, rootPath);
-    if (spaceId() === sid) await syncSpace(sid, p.chat_id);
+    const p = await api.addProject(name, rootPath, createIfMissing);
+    await syncWorkspace(p.chat_id);
     return p;
   } catch (err) {
     report(err);
@@ -962,21 +1001,14 @@ export async function addProjectPath(rootPath: string): Promise<Project | null> 
 }
 
 export function openActiveProjectInIde() {
-  const activeTask = tasks().find((t) => t.id === selectedTaskId());
-  const activeProject = projects().find(
-    (p) => p.id === (activeTask?.project_id ?? selectedProjectId()),
-  );
-  const targetPath = activeTask?.workspace_path ?? activeProject?.root_path;
+  const curTask = tasks().find((t) => t.id === selectedTaskId());
+  const curProj = projects().find((p) => p.id === (curTask?.project_id ?? selectedProjectId()));
+  const targetPath = curTask?.workspace_path ?? curProj?.root_path;
   if (!targetPath) {
-    toast("请先选择代码仓库");
+    toast("请先选择项目");
     return;
   }
-  const res = LilaHost.openInIde(targetPath);
-  if (res.startsWith("error:")) {
-    toast(res.slice(6));
-  } else if (res.startsWith("opened:")) {
-    toast(`已在 ${res.slice(7)} 中打开`);
-  }
+  openProjectPathInIde(targetPath);
 }
 
 export function openProjectPathInIde(path: string) {
@@ -988,114 +1020,38 @@ export function openProjectPathInIde(path: string) {
   }
 }
 
-export async function editModelProvider(
-  id: string,
-  patch: {
-    name?: string;
-    base_url?: string;
-    api_key?: string;
-    default_model?: string;
-    enabled?: boolean;
-  },
-): Promise<boolean> {
-  try {
-    await api.updateProvider(id, patch);
-    const [provs, profs] = await Promise.all([api.listProviders(), api.listProfiles()]);
-    batch(() => {
-      providers.set(provs);
-      profiles.set(profs);
-    });
-    toast("已更新模型服务商");
-    return true;
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-    return false;
-  }
-}
-
 export async function resolveHumanGate(
   gate: HumanGate,
   status: GateStatus,
   option: string,
   comment?: string,
+  allowScope?: "once" | "task_pattern",
 ) {
   try {
-    const decision = await api.resolveGate(gate.id, gate.version, status, option, comment);
+    const decision = await api.resolveGate(
+      gate.id,
+      gate.version,
+      status,
+      option,
+      comment,
+      allowScope,
+    );
     status = decision.status;
     toast(
       status === "approved"
-        ? "已记录批准"
+        ? allowScope === "task_pattern"
+          ? "已批准并在本话题允许同类命令"
+          : "已批准并继续"
         : status === "revision_requested"
-          ? "已要求修改"
+          ? "已提交修改建议"
           : "已拒绝",
     );
-    await syncSpace();
+    if (reviewModalGate()?.id === gate.id) {
+      reviewModalGate.set(null);
+    }
+    await syncWorkspace();
     const tid = selectedTaskId();
     if (tid) await loadTaskDetails(tid);
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
-}
-
-export async function addModelProvider(input: {
-  name: string;
-  kind: ProviderKind;
-  base_url?: string;
-  api_key: string;
-  default_model: string;
-}): Promise<boolean> {
-  try {
-    const created = await api.createProvider(input);
-    const [provs, profs] = await Promise.all([api.listProviders(), api.listProfiles()]);
-    batch(() => {
-      providers.set(provs);
-      profiles.set(profs);
-    });
-    toast(`已添加服务商 ${created.name}`);
-    return true;
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-    return false;
-  }
-}
-
-export async function removeModelProvider(id: string) {
-  try {
-    await api.deleteProvider(id);
-    const [provs, profs] = await Promise.all([api.listProviders(), api.listProfiles()]);
-    batch(() => {
-      providers.set(provs);
-      profiles.set(profs);
-    });
-    toast("已删除模型服务商");
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
-}
-
-export async function testModelProvider(id: string) {
-  try {
-    const res = await api.testProvider(id);
-    providerTestResults.set({ ...providerTestResults(), [id]: res });
-    toast(res.ok ? `测试成功 · ${res.latency_ms} ms` : res.message);
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
-}
-
-export async function saveProfile(profile: {
-  id: string;
-  display_name: string;
-  runtime: "agy" | "codex" | "api-provider";
-  provider_id?: string | null;
-  model: string;
-  default_access: AccessLevel;
-  description: string;
-}) {
-  try {
-    await api.upsertProfile(profile);
-    profiles.set(await api.listProfiles());
-    toast(`已保存角色 ${profile.display_name}`);
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
   }
@@ -1118,17 +1074,31 @@ function handleCoreEvent(env: EventEnvelope) {
   }
   const p = env.payload;
   const taskId = String(p.task_id ?? env.task_id ?? "");
-  if (p.type === "space_changed") {
-    if (!p.space_id || p.space_id === spaceId()) void syncSpace().catch(report);
-    if (!p.space_id)
-      void api
-        .spaces()
-        .then((all) => spaces.set(all))
-        .catch(report);
+  if (p.type === "space_changed" || p.type === "task_created") {
+    void syncWorkspace().catch(report);
     return;
   }
-  if (p.type === "task_created") {
-    void syncSpace().catch(report);
+  if (p.type === "queue_changed") {
+    if (taskId === selectedTaskId()) {
+      void api
+        .listQueue(taskId)
+        .then((list) => queues.set({ ...queues(), [taskId]: list }))
+        .catch(() => {});
+    } else {
+      void syncWorkspace().catch(() => {});
+    }
+    return;
+  }
+  if (p.type === "context_cleared" || p.type === "task_card_created") {
+    if (taskId === selectedTaskId()) {
+      void loadTaskDetails(taskId);
+    }
+    return;
+  }
+  if (p.type === "user_message_meta") {
+    if (taskId === selectedTaskId()) {
+      void loadTaskDetails(taskId);
+    }
     return;
   }
   if (taskId && !tasks().some((t) => t.id === taskId)) return;
@@ -1149,7 +1119,7 @@ function handleCoreEvent(env: EventEnvelope) {
       relays.set(jobs);
 
       if (!p.progress) {
-        void syncSpace().catch(report);
+        void syncWorkspace().catch(report);
         if (taskId === selectedTaskId()) void loadTaskDetails(taskId);
       }
       break;
@@ -1198,11 +1168,13 @@ function handleCoreEvent(env: EventEnvelope) {
         list.push({
           id: `ev-${env.seq}-${nextEntryId()}`,
           seq: env.seq,
+          workerId: wid,
           role,
           text: chunk,
           isThought,
           isTool: false,
           isError: false,
+          entryKind: isThought ? "thought" : "message",
         });
       }
       map[wid] = list;
@@ -1230,12 +1202,15 @@ function handleCoreEvent(env: EventEnvelope) {
       list.push({
         id: `ev-${env.seq}-${nextEntryId()}`,
         seq: env.seq,
+        workerId: wid,
         role: "tool",
         text: `${toolName} · ${status}`,
         isThought: false,
         isTool: true,
         isError: false,
         toolDetail,
+        entryKind: "tool",
+        metadata: detailObj ?? null,
       });
       map[wid] = list;
       workerStreams.set(map);
@@ -1249,11 +1224,13 @@ function handleCoreEvent(env: EventEnvelope) {
       list.push({
         id: `ev-${env.seq}-${nextEntryId()}`,
         seq: env.seq,
+        workerId: wid,
         role: "error",
         text: message,
         isThought: false,
         isTool: false,
         isError: true,
+        entryKind: "error",
       });
       map[wid] = list;
       workerStreams.set(map);
@@ -1266,12 +1243,7 @@ function handleCoreEvent(env: EventEnvelope) {
       if (tid) void loadTaskDetails(tid);
       void refreshUsage(usageRange());
       void refreshQuota(false);
-      const job = relays()[taskId];
-      if (
-        (job && job.index + 1 < job.names.length) ||
-        ["cancelled", "interrupted", "failed", "error"].includes(String(p.summary))
-      )
-        break;
+      if (["cancelled", "interrupted", "failed", "error"].includes(String(p.summary))) break;
       const taskTitle = tasks().find((t) => t.id === String(p.task_id ?? ""))?.title ?? "协作任务";
       void notifyIfBackground(
         `turn-${String(p.worker_id ?? env.seq)}`,
@@ -1288,9 +1260,7 @@ function handleCoreEvent(env: EventEnvelope) {
       } else {
         void api
           .listGates(undefined, false)
-          .then((gts) => {
-            acceptGates(gts);
-          })
+          .then((gts) => acceptGates(gts))
           .catch(() => {});
       }
       void notifyIfBackground(
@@ -1319,7 +1289,7 @@ function handleCoreEvent(env: EventEnvelope) {
       break;
     }
     case "task_updated": {
-      void syncSpace().catch(report);
+      void syncWorkspace().catch(report);
       break;
     }
   }

@@ -20,7 +20,7 @@ impl RuntimeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccessLevel {
     ReadOnly,
@@ -184,6 +184,27 @@ pub struct Whiteboard {
     pub status_note: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    MainChat,
+    Subtask,
+}
+
+impl Default for TaskKind {
+    fn default() -> Self {
+        Self::Subtask
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOrigin {
+    pub platform: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -192,6 +213,14 @@ pub struct Task {
     pub workspace_path: String,
     pub branch: Option<String>,
     pub status: TaskStatus,
+    #[serde(default)]
+    pub kind: TaskKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TaskOrigin>,
     pub lead_worker_id: Option<String>,
     pub active_skill: Option<String>,
     pub whiteboard: Whiteboard,

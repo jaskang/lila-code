@@ -20,13 +20,11 @@ export function ModelPickerPopover() {
 
   const agyFamilies = computed(() => modelFamilies().filter((f) => f.runtime === "agy"));
   const codexFamilies = computed(() => modelFamilies().filter((f) => f.runtime === "codex"));
-  const apiFamilies = computed(() => modelFamilies().filter((f) => f.runtime === "api-provider"));
 
   const availableTabs = computed<Array<{ id: RuntimeKind; label: string }>>(() => {
     const tabs: Array<{ id: RuntimeKind; label: string }> = [];
     if (agyFamilies().length > 0) tabs.push({ id: "agy", label: "Antigravity" });
     if (codexFamilies().length > 0) tabs.push({ id: "codex", label: "Codex" });
-    if (apiFamilies().length > 0) tabs.push({ id: "api-provider", label: "API" });
     return tabs;
   });
 
@@ -82,7 +80,7 @@ export function ModelPickerPopover() {
         <View
           role="button"
           accessibilityLabel="选择模型与推理强度"
-          class="flex-row items-center gap-1.5 rounded-lg border border-input bg-button-outline px-2.5 py-1 shadow-xs hover:bg-button-outline-hover"
+          class="h-[30px] flex-row items-center gap-1.5 rounded-md border border-button-outline-border bg-button-outline px-2.5 hover:bg-button-outline-hover"
         >
           <Text class="max-w-[164px] truncate text-xs font-medium text-foreground">
             {selectedModelFamily()?.displayName ?? "选择模型"}

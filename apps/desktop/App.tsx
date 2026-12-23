@@ -4,13 +4,14 @@ import { Shell } from "./src/Shell";
 import {
   bootApp,
   commandPaletteOpen,
-  newTopic,
-  togglePanel,
+  dialog,
+  findBarOpen,
   openActiveProjectInIde,
-  pickAndAddProject,
   openSettings,
+  pickAndAddProject,
   showThoughts,
   sidebarOpen,
+  togglePanel,
 } from "./src/store";
 
 let booted = false;
@@ -37,26 +38,31 @@ function installDesktopMenu() {
         ],
       },
       {
-        label: "任务",
+        label: "项目",
         submenu: [
           {
-            label: "新话题",
-            shortcut: "mod+n",
-            onSelect: () => void newTopic(),
+            label: "打开本地目录…",
+            shortcut: "mod+o",
+            onSelect: () => void pickAndAddProject(),
           },
+          {
+            label: "新建空白项目…",
+            onSelect: () => dialog("project"),
+          },
+          { type: "separator" },
           {
             label: "命令面板…",
             shortcut: "mod+k",
             onSelect: () => commandPaletteOpen.set(!commandPaletteOpen()),
           },
+          {
+            label: "查找对话…",
+            shortcut: "mod+f",
+            onSelect: () => findBarOpen.set(!findBarOpen()),
+          },
           { type: "separator" },
           {
-            label: "打开代码仓库…",
-            shortcut: "mod+o",
-            onSelect: () => void pickAndAddProject(),
-          },
-          {
-            label: "在 IDE 中打开当前仓库",
+            label: "在 IDE 中打开当前项目",
             shortcut: "mod+shift+o",
             onSelect: () => openActiveProjectInIde(),
           },
@@ -85,9 +91,7 @@ function installDesktopMenu() {
           {
             label: "切换审阅",
             shortcut: "mod+i",
-            onSelect: () => {
-              togglePanel();
-            },
+            onSelect: () => togglePanel(false),
           },
           {
             label: "切换模型思考过程",
@@ -106,27 +110,27 @@ function installDesktopMenu() {
   }
 }
 
-function App() {
+function DesktopRoot() {
   if (!booted) {
     booted = true;
     installDesktopMenu();
     void bootApp();
   }
 
-  return <Shell />;
+  return (
+    <Window
+      id="main"
+      title="Lila Code"
+      defaultSize={{ width: 1320, height: 840 }}
+      minSize={{ width: 920, height: 620 }}
+      defaultPosition="center"
+      restoreBounds
+      transparent
+      titleBar={{ style: "hidden", height: 52, controlsOffset: { x: 14, y: 21 } }}
+    >
+      <Shell />
+    </Window>
+  );
 }
 
-mount(() => (
-  <Window
-    id="main"
-    title="Lila Code"
-    defaultSize={{ width: 1320, height: 840 }}
-    minSize={{ width: 920, height: 620 }}
-    defaultPosition="center"
-    restoreBounds
-    transparent
-    titleBar={{ style: "hidden", height: 56, controlsOffset: { x: 14, y: 21 } }}
-  >
-    <App />
-  </Window>
-));
+mount(() => <DesktopRoot />);

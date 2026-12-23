@@ -1,192 +1,155 @@
 import { expect, open, test } from "nsh/test";
 
-test("opens Lila Code shell and navigates settings tabs", async () => {
+test("opens unified 6-tab settings without bare API providers and guards unsaved edits", async () => {
   const app = await open("./fixtures/Workspace.tsx");
+  await app.setViewport(1220, 780);
 
   await app.press("应用设置");
-  expect(app.shows("添加服务商")).toBe(true);
+  expect(app.shows("全局默认模型")).toBe(true);
+  expect(app.shows("本地 Agent 订阅")).toBe(true);
+  // Redline: zero bare API providers
+  expect(app.shows("添加服务商")).toBe(false);
+
+  await app.press("id:settings-view >> 角色");
+  expect(app.shows("新建角色")).toBe(true);
+  await app.press("新建角色");
+  await app.type("角色名称", "架构师");
+  // Leaving dirty sub-form triggers shared unsaved confirmation
+  await app.press("返回角色列表");
+  expect(app.shows("放弃未保存的更改？")).toBe(true);
+  await app.press("放弃更改");
+
+  await app.press("项目与归档");
+  expect(app.shows("已关联项目")).toBe(true);
   await app.press("用量与额度");
   expect(app.shows("订阅额度")).toBe(true);
-  await app.press("技能与 MCP");
-  expect(app.shows("技能")).toBe(true);
+  await app.press("技能与编排");
+  expect(app.texts().some((t) => t.includes("内置编排总线"))).toBe(true);
   await app.press("外观与通用");
-  expect(app.shows("深色")).toBe(true);
-  await app.press("收起侧栏");
-  await app.press("返回工作区");
+  expect(app.shows("快捷键速查")).toBe(true);
+
+  await app.press("关闭设置");
   expect(app.shows("消息")).toBe(true);
 });
 
-test("empty chats start centered, then make room for history", async () => {
+test("flat sidebar has no space switcher, no overview, and no manual new blank topic", async () => {
   const app = await open("./fixtures/Workspace.tsx");
   await app.setViewport(1220, 780);
-  const top = app.layout("composer")!.y;
-  expect(top).toBeGreaterThan(250);
-  expect(top).toBeLessThan(400);
-  await app.press("理解仓库");
-  expect(app.value("消息")).toContain("核心模块");
-  expect(app.shows("审查改动")).toBe(false);
-  expect(app.layout("composer")!.y).toBe(top);
-  await app.press("话题 原有话题");
-  await app.waitFor("检查项目结构");
-  expect(app.layout("composer")!.y).toBeGreaterThan(550);
-  expect(app.shows("理解仓库")).toBe(false);
-  await app.press("新话题");
+
+  expect(app.shows("空间概览")).toBe(false);
+  expect(app.shows("工作空间")).toBe(false);
+  expect(app.shows("新话题")).toBe(false);
+
+  // Pending attention entry jumps directly to pending gate
+  expect(app.shows("待处理")).toBe(true);
+  await app.press("项目 示例项目");
   expect(app.shows("理解仓库")).toBe(true);
-  expect(app.value("消息")).toBe("");
 });
 
-test("an empty space offers project creation and model setup", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(920, 620);
-  await app.press("工作空间");
-  await app.press("个人生活");
-  await app.waitFor("打开代码仓库…");
-  expect(app.shows("创建无仓库项目")).toBe(true);
-  expect(app.shows("提及成员")).toBe(false);
-  await app.press("配置模型");
-  expect(app.shows("添加服务商")).toBe(true);
-  await app.press("返回工作区");
-  await app.press("创建无仓库项目");
-  expect(app.shows("名称")).toBe(true);
-  await app.press("取消");
-});
-
-test("space and project drafts stay separate", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.press("空间概览");
-  await app.press("汇总项目进度");
-  expect(app.value("消息")).toContain("决议");
-  await app.press("项目 示例项目");
-  expect(app.value("消息")).toBe("");
-  await app.press("空间概览");
-  expect(app.value("消息")).toContain("决议");
-});
-
-test("the sidebar separates opening a repository from naming a project", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.press("新建项目");
-  expect(app.shows("打开代码仓库…")).toBe(true);
-  await app.press("创建无仓库项目");
-  await app.waitFor("名称");
-  expect(app.shows("打开代码仓库…")).toBe(false);
-  await app.press("取消");
-  expect(app.shows("消息")).toBe(true);
-});
-
-test("opens members on demand, mentions in order and preserves topic drafts", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(1320, 840);
-  expect(app.texts()).toContain("理解仓库");
-  await app.press("理解仓库");
-  await app.press("群成员");
-  await app.press("提及 工程师");
-  await app.press("提及 审查员");
-  await app.press("关闭成员");
-  expect(app.shows("第 1 位 · 工程师")).toBe(true);
-  expect(app.shows("第 2 位 · 审查员")).toBe(true);
-  await app.press("话题 原有话题");
-  expect(app.value("消息")).toBe("");
-  expect(app.shows("第 1 位 · 工程师")).toBe(false);
-  await app.press("项目 示例项目");
-  expect(app.shows("第 1 位 · 工程师")).toBe(true);
-  expect(app.shows("第 2 位 · 审查员")).toBe(true);
-  await app.press("审阅");
-  expect(app.texts()).toContain("代码改动");
-});
-
-test("narrow windows keep the draft and the selected permission per chat", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(920, 620);
-  await app.press("可写");
-  await app.press("理解仓库");
-  expect(app.texts()).toContain("只读");
-  await app.press("群成员");
-  await app.press("提及 工程师");
-  expect(app.texts()).toContain("工程师");
-  await app.press("话题 原有话题");
-  await app.press("只读");
-  await app.press("项目 示例项目");
-  expect(app.texts()).toContain("只读");
-  await app.press("审阅");
-  expect(app.texts()).toContain("项目概况");
-  await app.press("关闭审阅");
-  expect(app.texts()).toContain("只读");
-});
-
-test("recognizes Chinese punctuation and leaves email addresses intact", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(1320, 840);
-  await app.type("消息", "@工程师：请检查 @审查员 发送至 a@example.com");
-  expect(app.shows("第 1 位 · 工程师")).toBe(true);
-  expect(app.shows("第 2 位 · 审查员")).toBe(true);
-  expect(app.value("消息")).toContain("a@example.com");
-  expect(app.texts()).not.toContain("创建角色");
-});
-
-test("opens the space role editor and preserves the active conversation", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(1320, 840);
-  await app.press("空间角色");
-  await app.press("创建角色");
-  expect(app.texts()).toContain("预设提示词");
-  await app.press("取消");
-  expect(app.texts()).toContain("示例项目");
-});
-
-test("only the window is translucent in light and dark appearances", async () => {
+test("subtask breadcrumb returns to main chat and shows turn rail + unified approval card", async () => {
   const app = await open("./fixtures/Workspace.tsx");
   await app.setViewport(1220, 780);
-  await app.press("群成员");
-  for (const [scheme, tint, background, secondary, input] of [
-    ["light", "#eeeeee33", "#ffffffff", "#fafafaff", "#ffffffff"],
-    ["dark", "#18181873", "#242424ff", "#202020ff", "#2c2c2cff"],
+
+  await app.press("任务 审批卡片精修");
+  await app.waitFor("检查审批卡片结构");
+
+  // Breadcrumb back to project main chat
+  expect(app.shows("返回主群聊 示例项目")).toBe(true);
+  // Turn rail appears for 2+ user turns
+  expect(app.layout("turn-rail")).not.toBe(null);
+  // Unified human review buttons
+  expect(app.shows("拒绝")).toBe(true);
+  expect(app.shows("要求修改")).toBe(true);
+  expect(app.shows("批准并继续")).toBe(true);
+
+  // Clicking 要求修改 without comment reveals comment input and switches label
+  await app.press("要求修改");
+  expect(app.shows("提交修改建议")).toBe(true);
+
+  // Breadcrumb returns to main chat
+  await app.press("返回主群聊 示例项目");
+  expect(app.shows("理解仓库")).toBe(true);
+});
+
+test("review drawer shows 3 groups with list-to-detail read-only artifacts and version-pinned approval", async () => {
+  const app = await open("./fixtures/Workspace.tsx");
+  await app.setViewport(1280, 820);
+
+  await app.press("任务 审批卡片精修");
+  await app.waitFor("检查审批卡片结构");
+
+  await app.press("审阅");
+  expect(app.texts().some((t) => t.startsWith("待处理"))).toBe(true);
+  expect(app.shows("代码改动")).toBe(true);
+  expect(app.texts().some((t) => t.startsWith("方案与文档"))).toBe(true);
+
+  // Drill down into spec.md inside the review drawer (latest v2 while gate is pinned to v1)
+  await app.press("id:side-pane >> 查看文档 spec.md");
+  await app.waitFor("切回送审版");
+  expect(app.shows("切回送审版")).toBe(true);
+  // Strictly read-only: no inline edit button
+  expect(app.shows("保存修订")).toBe(false);
+
+  // Back button returns cleanly to the 3-group review list
+  await app.press("返回审阅列表");
+  expect(app.shows("代码改动")).toBe(true);
+});
+
+test("single-responder composer switches role cleanly and preserves drafts per task", async () => {
+  const app = await open("./fixtures/Workspace.tsx");
+  await app.setViewport(1220, 780);
+
+  await app.press("角色");
+  await app.press("切换响应者 工程师");
+  expect(app.texts().some((t) => t.includes("工程师"))).toBe(true);
+
+  await app.press("理解仓库");
+  await app.press("任务 审批卡片精修");
+  await app.waitFor("检查审批卡片结构");
+
+  await app.press("项目 示例项目");
+  expect(app.value("消息")).toContain("核心模块");
+});
+
+test("only root shell is translucent and both panes share unified opaque background & 6px gutter", async () => {
+  const app = await open("./fixtures/Workspace.tsx");
+  await app.setViewport(1220, 780);
+  await app.press("审阅");
+
+  for (const [scheme, tint, background, input] of [
+    ["light", "#eeeeee33", "#ffffffff", "#ffffffff"],
+    ["dark", "#18181873", "#242424ff", "#2c2c2cff"],
   ] as const) {
     await app.setColorScheme(scheme);
     expect(app.viewStyle("shell")?.backgroundColor).toBe(tint);
-    const pane = app.viewStyle("workspace");
-    expect(pane?.backgroundColor).toBe(background);
-    expect(pane?.cornerRadii?.[0]).toBe(10);
-    expect(pane?.boxShadow?.[0].spread).toBe(0.5);
-    expect(pane?.boxShadow?.[1].blur).toBe(10);
-    expect(app.viewStyle("side-pane")?.backgroundColor).toBe(secondary);
-    const composer = app.viewStyle("composer");
-    expect(composer?.backgroundColor).toBe(input);
-    expect(composer?.cornerRadii?.[0]).toBe(14);
-    expect(composer?.boxShadow?.some((layer) => layer.inset)).toBe(false);
-    expect(app.viewStyle("应用设置")?.cornerRadii?.[0]).toBe(10);
+    const main = app.viewStyle("workspace");
+    const side = app.viewStyle("side-pane");
+    expect(main?.backgroundColor).toBe(background);
+    expect(side?.backgroundColor).toBe(background);
+    expect(main?.cornerRadii?.[0]).toBe(10);
+    expect(main?.boxShadow?.[0].spread).toBe(0.5);
+    expect(app.viewStyle("composer")?.backgroundColor).toBe(input);
   }
-});
 
-test("members and review share one gutter and collapse into a single pane", async () => {
-  const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(1220, 780);
-  for (const action of ["群成员", "审阅"]) {
-    await app.press(action);
-    const main = app.layout("workspace")!;
-    const side = app.layout("side-pane")!;
-    expect(main.y).toBe(8);
-    expect(side.y).toBe(main.y);
-    expect(side.height).toBe(main.height);
-    expect(side.x - main.x - main.width).toBe(8);
-    expect(side.x + side.width).toBe(1212);
-  }
+  const mainRect = app.layout("workspace")!;
+  const sideRect = app.layout("side-pane")!;
+  expect(mainRect.y).toBe(6);
+  expect(sideRect.y).toBe(mainRect.y);
+  expect(sideRect.height).toBe(mainRect.height);
+  expect(sideRect.x - mainRect.x - mainRect.width).toBe(6);
+
+  // Narrow window collapses side pane into overlay
   await app.setViewport(920, 620);
   expect(app.shows("关闭审阅")).toBe(true);
-  expect(app.layout("side-pane")).toBe(null);
-  await app.press("关闭审阅");
-  await app.press("收起侧栏");
-  expect(app.layout("workspace")?.x).toBe(8);
-  expect(app.layout("workspace")?.width).toBe(904);
 });
 
-test("closing the command palette keeps the current draft and recipients", async () => {
+test("command palette has no manual new topic and opens find bar cleanly", async () => {
   const app = await open("./fixtures/Workspace.tsx");
-  await app.setViewport(920, 620);
-  await app.type("消息", "@工程师：请检查");
+  await app.setViewport(1220, 780);
+
   await app.press("搜索");
   await app.waitFor("快捷操作");
-  await app.keyboard.press("escape");
-  await app.waitFor("快捷操作", { state: "gone" });
-  expect(app.value("消息")).toContain("请检查");
-  expect(app.shows("第 1 位 · 工程师")).toBe(true);
+  expect(app.shows("新话题")).toBe(false);
+  await app.press("查找当前对话");
+  expect(app.shows("查找对话内容")).toBe(true);
 });

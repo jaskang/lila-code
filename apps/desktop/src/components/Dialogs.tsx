@@ -3,235 +3,127 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogHeader,
-  DialogTitle,
   DialogDescription,
   DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
-  Select,
-  Textarea,
+  Separator,
 } from "nsh-longbridge";
 import { api } from "../api";
 import {
-  activeProject,
-  dialog,
   dialogId,
-  draftText,
+  failedTaskIds,
+  failures,
   modal,
-  modelFamilies,
   openChat,
   pending,
   projects,
-  roles,
-  spaceId,
-  spaces,
-  syncSpace,
+  selectedAccessLevel,
+  settingsDirty,
+  settingsUnsavedAction,
+  syncWorkspace,
   tasks,
   type DialogKind,
 } from "../store";
-import { archiveTopic, describe, shareNotice, submit } from "../chat";
-import { Avatar } from "./Members";
-import type { ChatModel } from "../types";
+import { raisedDialogStyle } from "./Surfaces";
 
 const titles: Record<DialogKind, string> = {
-  space: "新建空间",
-  project: "创建无仓库项目",
-  role: "角色配置",
-  roles: "空间角色",
-  removeRole: "删除空间角色",
-  archive: "已归档",
-  removeTopic: "永久删除话题",
+  project: "新建空白项目",
+  renameProject: "重命名项目",
   removeProject: "移除项目",
-  rename: "重命名话题",
-  pending: "待确认",
-  share: "确认共享上下文",
-  quote: "引用项目原文",
+  renameTask: "重命名任务",
+  removeTopic: "永久删除任务",
+  pending: "待处理",
+  fullAccessConfirm: "切换到完全权限？",
 };
+
 const descriptions: Partial<Record<DialogKind, string>> = {
-  role: "修改将从下一条消息起应用到整个空间。",
-  share:
-    "下列模型会收到本轮请求、近期公开对话和本轮前序回复。空间概览还会提供本空间全部项目概况。直连 API 无法操作本地文件。",
-  quote: "只将选中的消息加入草稿，发送后在空间中共享。",
-  removeRole: "该角色将从本空间所有项目移出，历史消息会保留。",
-  removeProject: "永久清除本项目的群聊、话题、文档版本和审批记录。磁盘目录和代码会保留。",
-  removeTopic: "永久清除本话题的对话、文档版本和审批记录。磁盘目录和代码会保留。",
+  project: "填写项目名称（可选指定本地目录路径，目录不存在时将自动创建）。",
+  removeProject: "永久清除本项目的主群聊、专项任务、文档版本和审批记录。磁盘上的代码目录会保留。",
+  removeTopic: "永久清除本任务的对话、文档版本和审批记录。磁盘目录和代码会保留。",
+  fullAccessConfirm:
+    "完全权限可能允许 Agent 在不弹出命令授权的情况下直接执行本地命令和修改文件。实际权限仍受当前角色权限上限约束。",
 };
-function QuotePicker() {
-  const title = signal(""),
-    items = signal<string[]>([]),
-    selected = signal(""),
-    error = signal("");
-  let ticket = 0;
-  async function load(tid: string, label: string) {
-    const n = ++ticket;
-    try {
-      error.set("");
-      const [messages, ws] = await Promise.all([api.getTaskTranscript(tid), api.listWorkers(tid)]);
-      if (n !== ticket) return;
-      const lines = messages
-        .filter(
-          (m) =>
-            !m.is_tool &&
-            !m.is_thought &&
-            !m.is_error &&
-            ["user", "assistant", "agent"].includes(m.role) &&
-            ws.some((w) => w.id === m.worker_id && !w.parent_worker_id),
-        )
-        .slice(-6)
-        .reverse()
-        .map(
-          (m) =>
-            (m.role === "user" ? "我" : ws.find((w) => w.id === m.worker_id)?.title) +
-            " · " +
-            m.text,
-        );
-      if (!lines.length) throw new Error("这个项目还没有公开消息");
-      title.set(label);
-      items.set(lines);
-    } catch (e) {
-      error.set(String(e));
-    }
-  }
-  return (
-    <View class="gap-2">
-      <If when={!title()}>
-        <Scroll class="max-h-[300px]">
-          <Each of={projects().filter((p) => !p.overview)} key={(p) => p.id}>
-            {(p) => (
-              <Button
-                variant="ghost"
-                icon="folder"
-                class="justify-start"
-                accessibilityLabel={"引用项目 " + p().name}
-                onPress={() => void load(p().chat_id, p().name)}
-              >
-                {p().name}
-              </Button>
-            )}
-          </Each>
-        </Scroll>
-      </If>
-      <If when={!!title()}>
-        <Button
-          variant="ghost"
-          class="justify-start"
-          icon="chevron-left"
-          onPress={() => {
-            if (selected()) selected.set("");
-            else title.set("");
-          }}
-        >
-          {title()}
-        </Button>
-        <If
-          when={!!selected()}
-          else={
-            <Scroll class="max-h-[272px]">
-              <Each of={items()} key={(_, i) => String(i)}>
-                {(line) => (
-                  <View class="rounded-lg p-3 hover:bg-accent" onPress={() => selected.set(line())}>
-                    <Text class="truncate text-sm text-foreground">{line()}</Text>
-                  </View>
-                )}
-              </Each>
-            </Scroll>
-          }
-        >
-          <Text class="text-sm font-medium text-foreground">允许主助手查看这条消息？</Text>
-          <Scroll class="max-h-[210px]">
-            <Text class="text-sm leading-relaxed text-muted-foreground">{selected()}</Text>
-          </Scroll>
-          <Button
-            onPress={() => {
-              if (activeProject()?.overview) {
-                draftText.set(draftText() + "「" + title() + "」" + selected() + "\n");
-                modal.set(null);
-              }
-            }}
-          >
-            引用到草稿
-          </Button>
-        </If>
-      </If>
-      <If when={!!error()}>
-        <Text class="text-xs text-warning-foreground">{error()}</Text>
-      </If>
-    </View>
-  );
-}
+
 function DialogBody(props: { kind: DialogKind }) {
-  const kind = props.kind,
-    id = dialogId(),
-    sid = spaceId();
-  const role = roles().find((r) => r.id === id);
+  const kind = props.kind;
+  const id = dialogId();
+
   const name = signal(
-    role?.name ??
-      tasks().find((t) => t.id === id)?.title ??
-      projects().find((p) => p.id === id)?.name ??
-      "",
+    kind === "renameTask"
+      ? (tasks().find((t) => t.id === id)?.title ?? "")
+      : kind === "renameProject" || kind === "removeProject"
+        ? (projects().find((p) => p.id === id)?.name ?? "")
+        : kind === "removeTopic"
+          ? (tasks().find((t) => t.id === id)?.title ?? "")
+          : "",
   );
-  const prompt = signal(role?.prompt ?? "");
-  const preset = role?.model;
-  const key = signal(
-    preset
-      ? (modelFamilies().find(
-          (f) =>
-            f.runtime === preset.runtime &&
-            (f.providerId ?? null) === preset.provider_id &&
-            (f.baseModelId === preset.model ||
-              Object.values(f.effortToModelId).includes(preset.model)),
-        )?.key ?? "missing")
-      : "default",
-  );
-  const family = computed(() => modelFamilies().find((f) => f.key === key()));
-  const effort = signal(preset?.effort ?? "");
-  const saving = signal(false),
-    error = signal("");
-  const archived = computed(() => tasks().filter((t) => t.status === "archived"));
-  const save = async () => {
+  const pathDraft = signal("");
+  const saving = signal(false);
+  const error = signal("");
+
+  // Group pending gates + failed tasks by project
+  const groupedAttention = computed(() => {
+    const byProject: Array<{
+      projectId: string;
+      projectName: string;
+      gates: ReturnType<typeof pending>;
+      failedTasks: Array<{ id: string; title: string; reason: string }>;
+    }> = [];
+
+    for (const p of projects()) {
+      const projTaskIds = new Set(tasks().filter((t) => t.project_id === p.id).map((t) => t.id));
+      const projGates = pending().filter((g) => projTaskIds.has(g.task_id));
+      const projFails = failedTaskIds()
+        .filter((tid) => projTaskIds.has(tid))
+        .map((tid) => ({
+          id: tid,
+          title: tasks().find((t) => t.id === tid)?.title ?? "任务",
+          reason: failures()[tid]?.message ?? "执行失败",
+        }));
+      if (projGates.length > 0 || projFails.length > 0) {
+        byProject.push({
+          projectId: p.id,
+          projectName: p.name,
+          gates: projGates,
+          failedTasks: projFails,
+        });
+      }
+    }
+    return byProject;
+  });
+
+  const confirm = async () => {
     if (saving()) return;
+    if (kind === "fullAccessConfirm") {
+      selectedAccessLevel.set("full");
+      modal.set(null);
+      return;
+    }
     saving.set(true);
     error.set("");
     try {
-      if (kind === "share") {
-        await submit(shareNotice());
-        return;
-      }
-      if (["role", "rename", "space", "project"].includes(kind) && !name().trim())
+      if (["project", "renameProject", "renameTask"].includes(kind) && !name().trim()) {
         throw new Error("请填写名称");
-      if (kind === "space") {
-        const space = await api.createSpace(name().trim());
-        spaces.set([...spaces(), space]);
-        await syncSpace(space.id);
-      } else if (kind === "project") {
-        const p = await api.addProject(sid, name().trim());
-        await syncSpace(sid, p.chat_id);
-      } else if (kind === "role") {
-        const f = family();
-        if (!f && key() !== "default") throw new Error("原模型不可用，请重新选择");
-        const level = f?.efforts.includes(effort()) ? effort() : (f?.defaultEffort ?? null);
-        const model: ChatModel | null = f
-          ? {
-              model: f.effortToModelId[level ?? ""] ?? f.baseModelId,
-              runtime: f.runtime,
-              provider_id: f.providerId ?? null,
-              service_tier: null,
-              effort: level,
-            }
-          : null;
-        await api.saveRole(sid, {
-          id,
-          name: name().trim(),
-          lead: !!role?.lead,
-          model,
-          prompt: prompt(),
-          revision: role?.revision ?? 0,
-        });
-      } else if (kind === "removeRole") await api.deleteRole(sid, id);
-      else if (kind === "rename") await api.updateTask(id, { title: name().trim() });
-      else if (kind === "removeTopic") await api.deleteTask(id);
-      else if (kind === "removeProject") await api.deleteProject(id);
-      if (sid === spaceId()) await syncSpace();
+      }
+      if (kind === "project") {
+        const root = pathDraft().trim() || undefined;
+        const created = await api.addProject(name().trim(), root, true);
+        await syncWorkspace(created.chat_id);
+      } else if (kind === "renameProject") {
+        await api.renameProject(id, name().trim());
+        await syncWorkspace();
+      } else if (kind === "renameTask") {
+        await api.updateTask(id, { title: name().trim() });
+        await syncWorkspace();
+      } else if (kind === "removeTopic") {
+        await api.deleteTask(id);
+        await syncWorkspace();
+      } else if (kind === "removeProject") {
+        await api.deleteProject(id);
+        await syncWorkspace();
+      }
       modal.set(null);
     } catch (e) {
       error.set(e instanceof Error ? e.message : String(e));
@@ -239,191 +131,118 @@ function DialogBody(props: { kind: DialogKind }) {
       saving.set(false);
     }
   };
+
   return (
-    <DialogContent class="w-[460px]">
+    <DialogContent style={raisedDialogStyle()} class="w-[460px] border border-dialog-border">
       <DialogHeader>
         <DialogTitle>{titles[kind]}</DialogTitle>
         <If when={!!descriptions[kind]}>
           <DialogDescription>{descriptions[kind]}</DialogDescription>
         </If>
       </DialogHeader>
+
       <View class="gap-3 py-2">
-        <If when={["space", "project", "rename", "role"].includes(kind)}>
+        <If when={["project", "renameProject", "renameTask"].includes(kind)}>
           <Input
             autoFocus
             accessibilityLabel="名称"
-            placeholder={kind === "role" ? "角色名称" : kind === "project" ? "项目名称" : "名称"}
+            placeholder={kind === "project" ? "例如：lila-demo" : "名称"}
             value={name()}
             onChange={({ value }) => name.set(value)}
           />
         </If>
-        <If when={kind === "role"}>
-          <If when={!role}>
-            <View class="flex-row items-center gap-1">
-              <Each
-                of={[
-                  ["产品经理", "从用户目标出发，明确操作流程、边界情况和验收条件。"],
-                  ["工程师", "阅读项目约定，说明实现思路，完成改动并运行相关测试。"],
-                  ["审查员", "按影响程度列出问题，标注文件和位置，并给出验证方法。"],
-                ]}
-                key={(item) => item[0]}
-              >
-                {(item) => (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onPress={() => {
-                      name.set(item()[0]);
-                      prompt.set(item()[1]);
-                    }}
-                  >
-                    {item()[0]}
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </If>
-          <Text class="text-xs text-muted-foreground">模型</Text>
-          <Select
-            value={key()}
-            items={[
-              { value: "default", title: "跟随对话模型" },
-              ...modelFamilies().map((f) => ({
-                value: f.key,
-                title: f.groupLabel + " · " + f.displayName,
-              })),
-            ]}
-            onChange={({ value }) => {
-              key.set(value ?? "default");
-              effort.set(family()?.defaultEffort ?? "");
-            }}
+
+        <If when={kind === "project"}>
+          <Input
+            accessibilityLabel="本地目录路径"
+            placeholder="本地目录路径（留空将在应用数据目录自动创建）"
+            value={pathDraft()}
+            onChange={({ value }) => pathDraft.set(value)}
           />
-          <If when={key() === "missing"}>
-            <Text class="text-xs text-warning-foreground">原模型 {preset?.model} 当前不可用</Text>
-          </If>
-          <If when={(family()?.efforts.length ?? 0) > 0}>
-            <Text class="text-xs text-muted-foreground">推理强度</Text>
-            <Select
-              items={(family()?.efforts ?? []).map((e) => ({ value: e, title: e }))}
-              value={effort()}
-              onChange={({ value }) => effort.set(value ?? "")}
-            />
-          </If>
-          <Text class="text-xs text-muted-foreground">预设提示词</Text>
-          <Textarea
-            class="min-h-[90px] max-h-[145px]"
-            accessibilityLabel="预设提示词"
-            value={prompt()}
-            onChange={({ value }) => prompt.set(value)}
-          />
-          <If when={!!role && !role.lead}>
-            <Button
-              variant="ghost"
-              size="xs"
-              class="text-destructive-foreground"
-              onPress={() => dialog("removeRole", id)}
-            >
-              删除角色…
-            </Button>
-          </If>
         </If>
-        <If when={kind === "roles"}>
-          <Scroll class="max-h-[318px]">
-            <Each of={roles()} key={(r) => r.id}>
-              {(r) => (
-                <View
-                  class="flex-row items-center gap-3 rounded-lg p-2 hover:bg-accent"
-                  onPress={() => dialog("role", r().id)}
-                >
-                  <Avatar name={r().name} />
-                  <Text class="flex-1 truncate text-sm font-medium text-foreground">
-                    {r().name}
-                    {r().lead ? " · 主助手" : ""}
-                  </Text>
-                  <Text class="truncate text-xs text-muted-foreground">{describe(r())}</Text>
-                </View>
-              )}
-            </Each>
-          </Scroll>
-          <Button icon="plus" onPress={() => dialog("role")}>
-            创建角色
-          </Button>
-        </If>
-        <If when={kind === "share"}>
-          <Text class="text-sm text-foreground">{shareNotice()}</Text>
-        </If>
-        <If when={kind.startsWith("remove")}>
+
+        <If when={kind === "removeProject" || kind === "removeTopic"}>
           <Text class="text-sm font-semibold text-foreground">{name()}</Text>
         </If>
-        <If when={kind === "archive"}>
-          <If when={!archived().length}>
-            <Text class="text-sm text-muted-foreground">还没有已归档的话题</Text>
-          </If>
-          <Scroll class="max-h-[320px]">
-            <Each of={archived()} key={(t) => t.id}>
-              {(t) => (
-                <View class="flex-row items-center gap-1 py-2">
-                  <Text class="flex-1 truncate text-sm text-foreground">{t().title}</Text>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onPress={() => void archiveTopic(t().id, true)}
-                  >
-                    恢复
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    class="text-destructive-foreground"
-                    onPress={() => dialog("removeTopic", t().id)}
-                  >
-                    永久删除…
-                  </Button>
-                </View>
-              )}
-            </Each>
-          </Scroll>
-        </If>
+
         <If when={kind === "pending"}>
-          <If when={!pending().length}>
-            <Text class="text-sm text-muted-foreground">没有待确认事项</Text>
+          <If
+            when={groupedAttention().length > 0}
+            else={<Text class="text-sm text-muted-foreground">当前没有待审批项或失败任务</Text>}
+          >
+            <Scroll class="max-h-[340px]">
+              <View class="gap-3">
+                <Each of={groupedAttention()} key={(g) => g.projectId}>
+                  {(group, idx) => (
+                    <View class="gap-1.5">
+                      <If when={idx() > 0}>
+                        <Separator />
+                      </If>
+                      <Text class="text-xs font-medium text-muted-foreground">
+                        {group().projectName}
+                      </Text>
+                      <Each of={group().gates} key={(g) => g.id}>
+                        {(g) => (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            class="justify-start"
+                            onPress={() => {
+                              modal.set(null);
+                              openChat(g().task_id, g().id);
+                            }}
+                          >
+                            {`[审批] ${tasks().find((t) => t.id === g().task_id)?.title ?? ""} · ${g().title}`}
+                          </Button>
+                        )}
+                      </Each>
+                      <Each of={group().failedTasks} key={(f) => f.id}>
+                        {(f) => (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            class="justify-start text-destructive-foreground"
+                            onPress={() => {
+                              modal.set(null);
+                              openChat(f().id);
+                            }}
+                          >
+                            {`[失败] ${f().title} · ${f().reason}`}
+                          </Button>
+                        )}
+                      </Each>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </Scroll>
           </If>
-          <Scroll class="max-h-[320px]">
-            <Each of={pending()} key={(g) => g.id}>
-              {(g) => (
-                <Button
-                  variant="ghost"
-                  class="justify-start"
-                  onPress={() => openChat(g().task_id, g().id)}
-                >
-                  {tasks().find((t) => t.id === g().task_id)?.title} · {g().title}
-                </Button>
-              )}
-            </Each>
-          </Scroll>
         </If>
-        <If when={kind === "quote"}>
-          <QuotePicker />
-        </If>
+
         <If when={!!error()}>
           <Text class="text-xs text-destructive-foreground">{error()}</Text>
         </If>
       </View>
-      <If when={!["roles", "pending", "archive", "quote"].includes(kind)}>
+
+      <If when={kind !== "pending"}>
         <DialogFooter>
           <Button variant="outline" onPress={() => modal.set(null)}>
             取消
           </Button>
           <Button
             disabled={saving()}
-            variant={kind.startsWith("remove") ? "destructive" : "default"}
-            onPress={() => void save()}
+            variant={
+              kind === "removeProject" || kind === "removeTopic" || kind === "fullAccessConfirm"
+                ? "destructive"
+                : "default"
+            }
+            onPress={() => void confirm()}
           >
-            {kind === "share"
-              ? "确认发送"
-              : kind.startsWith("remove")
+            {kind === "fullAccessConfirm"
+              ? "确认启用完全权限"
+              : kind === "removeProject" || kind === "removeTopic"
                 ? titles[kind]
-                : kind === "project" || kind === "space"
+                : kind === "project"
                   ? "创建"
                   : "保存"}
           </Button>
@@ -433,17 +252,56 @@ function DialogBody(props: { kind: DialogKind }) {
   );
 }
 
-export function Dialogs() {
+/** Shared unsaved changes guard modal for Settings window. */
+function UnsavedSettingsDialog() {
+  const pendingAction = () => settingsUnsavedAction();
   return (
     <Dialog
-      open={modal() !== null}
+      open={Boolean(pendingAction())}
       onOpenChange={({ open }) => {
-        if (!open) modal.set(null);
+        if (!open) settingsUnsavedAction.set(null);
       }}
     >
-      <Each of={modal() ? [modal()!] : []} key={(k) => k}>
-        {(k) => <DialogBody kind={k()} />}
-      </Each>
+      <DialogContent style={raisedDialogStyle()} class="w-[400px] border border-dialog-border">
+        <DialogHeader>
+          <DialogTitle>放弃未保存的更改？</DialogTitle>
+          <DialogDescription>当前表单包含尚未保存的修改，离开后这些修改将会丢失。</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onPress={() => settingsUnsavedAction.set(null)}>
+            继续编辑
+          </Button>
+          <Button
+            variant="destructive"
+            onPress={() => {
+              const fn = pendingAction();
+              settingsDirty.set(false);
+              settingsUnsavedAction.set(null);
+              fn?.();
+            }}
+          >
+            放弃更改
+          </Button>
+        </DialogFooter>
+      </DialogContent>
     </Dialog>
+  );
+}
+
+export function Dialogs() {
+  return (
+    <>
+      <Dialog
+        open={modal() !== null}
+        onOpenChange={({ open }) => {
+          if (!open) modal.set(null);
+        }}
+      >
+        <Each of={modal() ? [modal()!] : []} key={(k) => k}>
+          {(k) => <DialogBody kind={k()} />}
+        </Each>
+      </Dialog>
+      <UnsavedSettingsDialog />
+    </>
   );
 }

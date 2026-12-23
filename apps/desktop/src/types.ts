@@ -1,43 +1,19 @@
 export type RuntimeKind = "agy" | "codex" | "api-provider";
 export type AccessLevel = "read-only" | "workspace" | "full";
 export type TaskStatus = "active" | "waiting_human" | "completed" | "archived";
+export type TaskKind = "main_chat" | "subtask";
 export type WorkerStatus =
-  "starting" | "idle" | "running" | "waiting_approval" | "completed" | "failed" | "closed";
+  | "starting"
+  | "idle"
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "closed";
 export type GateKind = "human_review" | "permission_approval";
 export type GateStatus = "pending" | "revision_requested" | "approved" | "rejected" | "cancelled";
-export type ProviderKind = "open-ai" | "gemini" | "anthropic" | "deep-seek" | "open-ai-compatible";
 export type UsageRange = "today" | "days7" | "days30";
-
-export interface AgentProfile {
-  id: string;
-  display_name: string;
-  runtime: RuntimeKind;
-  provider_id?: string | null;
-  model: string;
-  effort?: string | null;
-  mode?: string | null;
-  default_access: AccessLevel;
-  description: string;
-}
-
-export interface ModelProviderView {
-  id: string;
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  has_secret: boolean;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ProviderTestResult {
-  ok: boolean;
-  latency_ms: number;
-  message: string;
-  detected_models: string[];
-}
+export type ChatSendMode = "send" | "enqueue" | "steer";
 
 export interface LocalAgentModel {
   id: string;
@@ -85,6 +61,12 @@ export interface Whiteboard {
   status_note?: string | null;
 }
 
+export interface TaskOrigin {
+  platform: string;
+  label: string;
+  url?: string | null;
+}
+
 export interface Task {
   id: string;
   project_id: string;
@@ -92,6 +74,10 @@ export interface Task {
   workspace_path: string;
   branch?: string | null;
   status: TaskStatus;
+  kind?: TaskKind;
+  parent_task_id?: string | null;
+  source_message_id?: string | null;
+  origin?: TaskOrigin | null;
   lead_worker_id?: string | null;
   active_skill?: string | null;
   whiteboard: Whiteboard;
@@ -158,6 +144,8 @@ export interface HumanGate {
   metadata?: {
     artifact_versions?: Record<string, number>;
     options?: Array<{ kind?: string; optionId?: string; name?: string }>;
+    params?: Record<string, unknown>;
+    toolCall?: Record<string, unknown>;
   };
   options: string[];
   status: GateStatus;
@@ -253,6 +241,32 @@ export interface EventEnvelope {
   payload: Record<string, unknown> & { type: string };
 }
 
+export interface AttachmentRef {
+  id: string;
+  task_id: string;
+  name: string;
+  mime: string;
+  size: number;
+  is_image: boolean;
+}
+
+export interface DraftAttachment {
+  id?: string;
+  name: string;
+  mime: string;
+  size: number;
+  isImage: boolean;
+  previewUrl?: string;
+  dataBase64?: string;
+  uploading?: boolean;
+}
+
+export interface MessageQuote {
+  message_id?: string | null;
+  author: string;
+  excerpt: string;
+}
+
 export interface TranscriptEntry {
   id: string;
   seq: number;
@@ -263,6 +277,8 @@ export interface TranscriptEntry {
   is_tool: boolean;
   is_error: boolean;
   tool_detail?: string | null;
+  entry_kind?: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface ModelFamily {
@@ -304,18 +320,19 @@ export interface StreamEntry {
   isTool: boolean;
   isError?: boolean;
   toolDetail?: string | null;
+  entryKind?: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
-export interface Space {
-  id: string;
-  name: string;
-}
 export interface SpaceProject extends Project {
   chat_id: string;
   members: string[];
   managed: boolean;
   overview: boolean;
+  is_git_repo?: boolean;
+  branch?: string | null;
 }
+
 export interface ChatModel {
   model: string;
   runtime: RuntimeKind;
@@ -323,6 +340,7 @@ export interface ChatModel {
   provider_id: string | null;
   service_tier: string | null;
 }
+
 export interface ChatRole {
   id: string;
   name: string;
@@ -330,12 +348,36 @@ export interface ChatRole {
   lead: boolean;
   model: ChatModel | null;
   revision: number;
+  max_access: AccessLevel;
+  avatar_color?: string | null;
 }
+
+export interface ChatRecipient {
+  id: string;
+  revision: number;
+  model: ChatModel;
+  endpoint?: string | null;
+}
+
+export interface QueuedMessage {
+  id: string;
+  task_id: string;
+  text: string;
+  responder: ChatRecipient;
+  access: AccessLevel;
+  skill?: string | null;
+  references: string[];
+  attachments: AttachmentRef[];
+  quote?: MessageQuote | null;
+  created_at: string;
+}
+
 export interface RelayProgress {
   names: string[];
   index: number;
   worker_id: string | null;
 }
+
 export interface RelayFailure {
   message: string;
   text: string;
@@ -343,19 +385,38 @@ export interface RelayFailure {
   skill: string | null;
   access: AccessLevel;
 }
-export interface SpaceSnapshot {
+
+export interface WorkspaceSnapshot {
   failures: Record<string, RelayFailure>;
   projects: SpaceProject[];
   roles: ChatRole[];
   tasks: Task[];
   activity: Record<string, WorkerStatus>;
   relays: Record<string, RelayProgress>;
+  queues?: Record<string, QueuedMessage[]>;
+  pending_gates?: HumanGate[];
 }
+
 export interface GroupMessage {
   text: string;
-  recipients: { id: string; revision: number; model: ChatModel; endpoint: string | null }[];
+  responder: ChatRecipient;
   access: AccessLevel;
   skill: string | null;
-  share_confirmed: boolean;
-  handoff: boolean;
+  mode: ChatSendMode;
+  references: string[];
+  attachments: string[];
+  quote?: MessageQuote | null;
+}
+
+export interface ContextUsage {
+  used_tokens: number;
+  max_tokens: number;
+  ratio: number;
+  model?: string | null;
+}
+
+export interface RepoFileEntry {
+  path: string;
+  name: string;
+  dir: string;
 }

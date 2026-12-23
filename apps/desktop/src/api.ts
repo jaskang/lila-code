@@ -1,37 +1,34 @@
 import { connect as wsConnect, type WebSocketConnection } from "websocket";
 import type {
-  AccessLevel,
-  ChatRole,
-  GroupMessage,
-  Space,
-  SpaceProject,
-  SpaceSnapshot,
-  AgentProfile,
   ArtifactDiffResponse,
   ArtifactSummary,
   ArtifactVersion,
   ArtifactVersionSummary,
+  AttachmentRef,
+  ChatRole,
   CloneSkillResponse,
+  ContextUsage,
   EventEnvelope,
   GateStatus,
   GitDiffResponse,
+  GroupMessage,
   HumanGate,
   LocalAgentStatus,
-  ModelProviderView,
   Project,
-  ProviderKind,
-  ProviderTestResult,
+  QueuedMessage,
   QuotaSnapshot,
-  RuntimeKind,
+  RepoFileEntry,
   RuntimePathsResponse,
   SkillContentResponse,
   SkillSummary,
+  SpaceProject,
   Task,
   TaskStatus,
   TranscriptEntry,
   UsageRange,
   UsageSummary,
   WorkerSession,
+  WorkspaceSnapshot,
 } from "./types";
 
 export const CORE_PORT = 47910;
@@ -45,6 +42,11 @@ export function setCoreToken(token: string) {
 
 export function getCoreToken(): string {
   return runtimeAuthToken;
+}
+
+export function attachmentUrl(id: string): string {
+  const tok = runtimeAuthToken ? `?token=${encodeURIComponent(runtimeAuthToken)}` : "";
+  return `${CORE_BASE_URL}/v1/attachments/${encodeURIComponent(id)}${tok}`;
 }
 
 async function req<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -77,39 +79,53 @@ async function req<T>(path: string, init: { method?: string; body?: unknown } = 
 }
 
 export const api = {
-  spaces: () => req<Space[]>("/v1/spaces"),
-  createSpace: (name: string) => req<Space>("/v1/spaces", { method: "POST", body: { name } }),
-  search: (id: string, q: string) =>
-    req<Array<[string, string]>>(`/v1/spaces/${id}/search?q=${encodeURIComponent(q)}`),
-  snapshot: (id: string) => req<SpaceSnapshot>(`/v1/spaces/${id}`),
-  addProject: (id: string, name?: string, root_path?: string) =>
-    req<SpaceProject>(`/v1/spaces/${id}/projects`, { method: "POST", body: { name, root_path } }),
-  saveRole: (id: string, body: ChatRole) =>
-    req<ChatRole>(`/v1/spaces/${id}/roles`, { method: "POST", body }),
-  deleteRole: (id: string, role: string) =>
-    req<null>(`/v1/spaces/${id}/roles/${role}`, { method: "DELETE" }),
-  setMember: (pid: string, role: string, add: boolean) =>
-    req<null>(`/v1/projects/${pid}/members/${role}`, { method: add ? "PUT" : "DELETE" }),
-  chat: (id: string, body: GroupMessage) =>
-    req<null>(`/v1/tasks/${id}/chat`, { method: "POST", body }),
-  stopChat: (id: string) => req<null>(`/v1/tasks/${id}/chat`, { method: "DELETE" }),
-  health: () => req<{ status: string; version: string; latest_seq: number }>("/health"),
-  listProjects: () => req<Project[]>("/v1/projects"),
-  createProject: (root_path: string, name?: string) =>
-    req<Project>("/v1/projects", {
+  workspace: () => req<WorkspaceSnapshot>("/v1/workspace"),
+  search: (q: string) =>
+    req<Array<[string, string]>>(`/v1/workspace/search?q=${encodeURIComponent(q)}`),
+  addProject: (name?: string, root_path?: string, create_if_missing = false) =>
+    req<SpaceProject>("/v1/workspace/projects", {
       method: "POST",
-      body: { root_path, name: name ?? null, default_lead_profile: null },
+      body: { name, root_path, create_if_missing },
     }),
+  renameProject: (id: string, name: string) =>
+    req<Project>(`/v1/projects/${id}`, { method: "PATCH", body: { name } }),
   deleteProject: (id: string) =>
     req<{ deleted: string }>(`/v1/projects/${id}`, { method: "DELETE" }),
 
-  listTasks: (projectId?: string) =>
-    req<Task[]>(projectId ? `/v1/tasks?project_id=${projectId}` : "/v1/tasks"),
-  createTask: (project_id: string, title: string, active_skill?: string) =>
-    req<Task>("/v1/tasks", {
-      method: "POST",
-      body: { project_id, title, active_skill: active_skill ?? null, goal: null },
-    }),
+  listRoles: () => req<ChatRole[]>("/v1/roles"),
+  saveRole: (body: ChatRole) => req<ChatRole>("/v1/roles", { method: "POST", body }),
+  deleteRole: (roleId: string) => req<null>(`/v1/roles/${roleId}`, { method: "DELETE" }),
+  setMember: (pid: string, role: string, add: boolean) =>
+    req<null>(`/v1/projects/${pid}/members/${role}`, { method: add ? "PUT" : "DELETE" }),
+
+  chat: (id: string, body: GroupMessage) =>
+    req<null>(`/v1/tasks/${id}/chat`, { method: "POST", body }),
+  stopChat: (id: string) => req<null>(`/v1/tasks/${id}/chat`, { method: "DELETE" }),
+
+  listQueue: (taskId: string) => req<QueuedMessage[]>(`/v1/tasks/${taskId}/queue`),
+  deleteQueueItem: (taskId: string, itemId: string) =>
+    req<null>(`/v1/tasks/${taskId}/queue/${itemId}`, { method: "DELETE" }),
+  sendQueueItem: (taskId: string, itemId: string) =>
+    req<null>(`/v1/tasks/${taskId}/queue/${itemId}/send`, { method: "POST", body: {} }),
+
+  spawnSubtask: (
+    parentTaskId: string,
+    body: { title?: string; summary: string; source_message_id?: string; goal?: string },
+  ) => req<Task>(`/v1/tasks/${parentTaskId}/spawn-subtask`, { method: "POST", body }),
+
+  getContextUsage: (taskId: string) => req<ContextUsage>(`/v1/tasks/${taskId}/context`),
+  clearContext: (taskId: string) =>
+    req<null>(`/v1/tasks/${taskId}/context/clear`, { method: "POST", body: {} }),
+  compactContext: (taskId: string) =>
+    req<ContextUsage>(`/v1/tasks/${taskId}/context/compact`, { method: "POST", body: {} }),
+
+  uploadAttachment: (taskId: string, body: { name: string; mime: string; data_base64: string }) =>
+    req<AttachmentRef>(`/v1/tasks/${taskId}/attachments`, { method: "POST", body }),
+
+  listTaskFiles: (taskId: string, q = "") =>
+    req<RepoFileEntry[]>(`/v1/tasks/${taskId}/files?q=${encodeURIComponent(q)}`),
+
+  health: () => req<{ status: string; version: string; latest_seq: number }>("/health"),
   updateTask: (
     taskId: string,
     patch: { title?: string; status?: TaskStatus; active_skill?: string | null },
@@ -124,83 +140,10 @@ export const api = {
     ),
 
   listWorkers: (taskId: string) => req<WorkerSession[]>(`/v1/tasks/${taskId}/workers`),
-  spawnWorker: (
-    taskId: string,
-    opts: {
-      runtime: RuntimeKind;
-      model: string;
-      effort?: string | null;
-      service_tier?: string | null;
-      provider_id?: string | null;
-      profile_id?: string | null;
-      access_level?: AccessLevel;
-      title?: string;
-    },
-  ) =>
-    req<WorkerSession>(`/v1/tasks/${taskId}/workers`, {
-      method: "POST",
-      body: {
-        profile_id: opts.profile_id ?? null,
-        runtime: opts.runtime,
-        provider_id: opts.provider_id ?? null,
-        model: opts.model,
-        effort: opts.effort ?? null,
-        service_tier: opts.service_tier ?? null,
-        mode: null,
-        title: opts.title ?? null,
-        parent_worker_id: null,
-        access_level: opts.access_level ?? null,
-        resume_native_session_id: null,
-        initial_prompt: null,
-      },
-    }),
-  sendPrompt: (
-    workerId: string,
-    prompt: string,
-    steer = false,
-    overrides?: {
-      model?: string | null;
-      effort?: string | null;
-      service_tier?: string | null;
-    },
-  ) =>
-    req<{ status: string }>(`/v1/workers/${workerId}/prompt`, {
-      method: "POST",
-      body: {
-        prompt,
-        steer,
-        model: overrides?.model ?? null,
-        effort: overrides?.effort ?? null,
-        service_tier: overrides?.service_tier ?? null,
-      },
-    }),
   interruptWorker: (workerId: string) =>
-    req<{ status: string }>(`/v1/workers/${workerId}/interrupt`, {
-      method: "POST",
-      body: {},
-    }),
-  closeWorker: (workerId: string) =>
-    req<{ status: string }>(`/v1/workers/${workerId}/close`, {
-      method: "POST",
-      body: {},
-    }),
+    req<{ status: string }>(`/v1/workers/${workerId}/interrupt`, { method: "POST", body: {} }),
 
   listArtifacts: (taskId: string) => req<ArtifactSummary[]>(`/v1/tasks/${taskId}/artifacts`),
-  writeArtifact: (
-    taskId: string,
-    name: string,
-    content: string,
-    author: string,
-    change_summary?: string,
-    base?: number,
-  ) =>
-    req<{ summary: ArtifactSummary; version: ArtifactVersion }>(
-      `/v1/tasks/${taskId}/artifacts${base ? "?base=" + base : ""}`,
-      {
-        method: "POST",
-        body: { name, content, author, change_summary: change_summary ?? null },
-      },
-    ),
   listArtifactVersions: (taskId: string, name: string) =>
     req<ArtifactVersionSummary[]>(
       `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(name)}/versions`,
@@ -229,6 +172,7 @@ export const api = {
     status: GateStatus,
     decision_option?: string,
     decision_comment?: string,
+    allow_scope?: "once" | "task_pattern",
   ) =>
     req<HumanGate>(`/v1/gates/${gateId}/resolve`, {
       method: "POST",
@@ -237,6 +181,7 @@ export const api = {
         status,
         decision_option: decision_option ?? null,
         decision_comment: decision_comment ?? null,
+        allow_scope: allow_scope ?? null,
       },
     }),
 
@@ -254,44 +199,6 @@ export const api = {
       body: { scope, project_id: project_id ?? null },
     }),
   listMcpTools: () => req<{ tools: Array<{ name: string; description: string }> }>("/v1/mcp/tools"),
-
-  listProfiles: () => req<AgentProfile[]>("/v1/profiles"),
-  upsertProfile: (profile: {
-    id: string;
-    display_name: string;
-    runtime: RuntimeKind;
-    provider_id?: string | null;
-    model: string;
-    effort?: string | null;
-    mode?: string | null;
-    default_access: AccessLevel;
-    description: string;
-  }) => req<AgentProfile>("/v1/profiles", { method: "POST", body: profile }),
-  deleteProfile: (id: string) =>
-    req<{ deleted: string }>(`/v1/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
-
-  listProviders: () => req<ModelProviderView[]>("/v1/providers"),
-  createProvider: (body: {
-    name: string;
-    kind: ProviderKind;
-    base_url?: string;
-    api_key: string;
-    default_model: string;
-  }) => req<ModelProviderView>("/v1/providers", { method: "POST", body }),
-  updateProvider: (
-    id: string,
-    body: {
-      name?: string;
-      base_url?: string;
-      api_key?: string;
-      default_model?: string;
-      enabled?: boolean;
-    },
-  ) => req<ModelProviderView>(`/v1/providers/${id}`, { method: "PUT", body }),
-  deleteProvider: (id: string) =>
-    req<{ deleted: string }>(`/v1/providers/${id}`, { method: "DELETE" }),
-  testProvider: (id: string) =>
-    req<ProviderTestResult>(`/v1/providers/${id}/test`, { method: "POST", body: {} }),
 
   listLocalAgents: (refresh = false) =>
     req<LocalAgentStatus[]>(refresh ? "/v1/local-agents?refresh=true" : "/v1/local-agents"),

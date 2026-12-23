@@ -12,8 +12,9 @@ use futures_util::{SinkExt, StreamExt};
 use lila_protocol::{
     CloneSkillRequest, CreateGateRequest, CreateProjectRequest, CreateProviderRequest,
     CreateTaskRequest, McpToolCallRequest, ResolveGateRequest, RuntimePathsRequest,
-    SendPromptRequest, SpawnWorkerRequest, UpdateProviderRequest, UpdateTaskRequest,
-    UpdateWhiteboardRequest, UpsertProfileRequest, UsageRange, WriteArtifactRequest,
+    SendPromptRequest, SpawnSubtaskRequest, SpawnWorkerRequest, UpdateProviderRequest,
+    UpdateTaskRequest, UpdateWhiteboardRequest, UploadAttachmentRequest, UpsertProfileRequest,
+    UsageRange, WriteArtifactRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -31,6 +32,11 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
     let state = AppState { service };
 
     let authed_v1 = Router::new()
+        .route("/workspace", get(workspace_snapshot))
+        .route("/workspace/projects", post(add_workspace_project))
+        .route("/workspace/search", get(search_workspace))
+        .route("/roles", get(list_roles).post(save_global_role))
+        .route("/roles/{rid}", delete(delete_global_role))
         .route("/spaces", get(spaces).post(create_space))
         .route("/spaces/{sid}/search", get(search_public))
         .route("/spaces/{sid}", get(space_snapshot))
@@ -60,16 +66,35 @@ pub fn build_router(service: Arc<CoreService>) -> Router {
         .route("/skills/{name}", get(read_skill))
         .route("/skills/{name}/clone", post(clone_skill))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/{project_id}", delete(delete_project))
+        .route(
+            "/projects/{project_id}",
+            axum::routing::patch(rename_project).delete(delete_project),
+        )
         .route("/tasks", get(list_tasks).post(create_task))
         .route(
             "/tasks/{task_id}",
             get(get_task).patch(update_task).delete(delete_task),
         )
+        .route("/tasks/{task_id}/spawn-subtask", post(spawn_subtask))
         .route(
             "/tasks/{task_id}/chat",
             post(group_message).delete(stop_chat),
         )
+        .route("/tasks/{task_id}/queue", get(list_queue))
+        .route("/tasks/{task_id}/queue/{item_id}", delete(delete_queue_item))
+        .route(
+            "/tasks/{task_id}/queue/{item_id}/send",
+            post(send_queue_item),
+        )
+        .route("/tasks/{task_id}/context", get(get_task_context))
+        .route("/tasks/{task_id}/context/clear", post(clear_task_context))
+        .route(
+            "/tasks/{task_id}/context/compact",
+            post(compact_task_context),
+        )
+        .route("/tasks/{task_id}/attachments", post(upload_attachment))
+        .route("/attachments/{attachment_id}", get(download_attachment))
+        .route("/tasks/{task_id}/files", get(list_task_files))
         .route("/tasks/{task_id}/transcript", get(get_task_transcript))
         .route("/tasks/{task_id}/whiteboard", put(update_whiteboard))
         .route("/tasks/{task_id}/diff", get(task_git_diff))
@@ -178,9 +203,11 @@ async fn bearer_auth(
         .unwrap_or(false);
 
     // Query-string token is only permitted for WebSocket upgrade handshakes
-    // (where browser/webview WS APIs cannot always set custom Authorization headers).
-    let is_ws_path = req.uri().path().ends_with("/ws");
-    let query_ok = is_ws_path
+    // and attachment <img> loads (where Image views cannot attach custom Authorization headers).
+    let req_path = req.uri().path();
+    let allows_query_token =
+        req_path.ends_with("/ws") || req_path.contains("/attachments/");
+    let query_ok = allows_query_token
         && req
             .uri()
             .query()
@@ -219,6 +246,152 @@ fn chat_result<T: serde::Serialize>(result: anyhow::Result<T>) -> Response {
 #[derive(Deserialize)]
 struct SpaceSearch {
     q: String,
+}
+
+async fn workspace_snapshot(State(s): State<AppState>) -> Response {
+    chat_result(s.service.workspace_snapshot().await)
+}
+
+async fn add_workspace_project(
+    State(s): State<AppState>,
+    Json(req): Json<lila_protocol::NewProject>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.add_workspace_project(req).await),
+    )
+}
+
+async fn search_workspace(
+    State(s): State<AppState>,
+    Query(query): Query<SpaceSearch>,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || s.service.search_public("work", &query.q)).await;
+    chat_result(result.map_err(anyhow::Error::from).and_then(|r| r))
+}
+
+async fn list_roles(State(s): State<AppState>) -> Response {
+    chat_result(s.service.store.global_roles())
+}
+
+async fn save_global_role(
+    State(s): State<AppState>,
+    Json(req): Json<lila_protocol::ChatRole>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.store.save_role("work", req)),
+    )
+}
+
+async fn delete_global_role(
+    State(s): State<AppState>,
+    Path(rid): Path<String>,
+) -> Response {
+    chat_result(
+        s.service
+            .space_change(None, s.service.store.delete_role("work", &rid)),
+    )
+}
+
+#[derive(Deserialize)]
+struct RenameProjectBody {
+    name: String,
+}
+
+async fn rename_project(
+    State(s): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(req): Json<RenameProjectBody>,
+) -> impl IntoResponse {
+    match s.service.rename_project(&project_id, &req.name) {
+        Ok(proj) => (StatusCode::OK, Json(json!(proj))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn spawn_subtask(
+    State(s): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(req): Json<SpawnSubtaskRequest>,
+) -> impl IntoResponse {
+    match s.service.spawn_subtask(&task_id, req).await {
+        Ok(task) => (StatusCode::CREATED, Json(json!(task))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn list_queue(State(s): State<AppState>, Path(task_id): Path<String>) -> Response {
+    chat_result(s.service.list_queue(&task_id))
+}
+
+async fn delete_queue_item(
+    State(s): State<AppState>,
+    Path((task_id, item_id)): Path<(String, String)>,
+) -> Response {
+    chat_result(s.service.delete_queue_item(&task_id, &item_id))
+}
+
+async fn send_queue_item(
+    State(s): State<AppState>,
+    Path((task_id, item_id)): Path<(String, String)>,
+) -> Response {
+    chat_result(s.service.send_queue_item(&task_id, &item_id).await)
+}
+
+async fn get_task_context(State(s): State<AppState>, Path(task_id): Path<String>) -> Response {
+    chat_result(s.service.task_context_usage(&task_id))
+}
+
+async fn clear_task_context(State(s): State<AppState>, Path(task_id): Path<String>) -> Response {
+    chat_result(s.service.clear_task_context(&task_id).await)
+}
+
+async fn compact_task_context(State(s): State<AppState>, Path(task_id): Path<String>) -> Response {
+    chat_result(s.service.compact_task_context(&task_id).await)
+}
+
+async fn upload_attachment(
+    State(s): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(req): Json<UploadAttachmentRequest>,
+) -> impl IntoResponse {
+    match s.service.upload_attachment(&task_id, req) {
+        Ok(att) => (StatusCode::CREATED, Json(json!(att))),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn download_attachment(
+    State(s): State<AppState>,
+    Path(attachment_id): Path<String>,
+) -> Response {
+    match s.service.read_attachment(&attachment_id) {
+        Ok(Some((att, bytes))) => {
+            let ct = HeaderValue::from_str(&att.mime)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            ([(header::CONTENT_TYPE, ct)], bytes).into_response()
+        }
+        Ok(None) => api_err(StatusCode::NOT_FOUND, "attachment not found").into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FilesQuery {
+    q: Option<String>,
+}
+
+async fn list_task_files(
+    State(s): State<AppState>,
+    Path(task_id): Path<String>,
+    Query(query): Query<FilesQuery>,
+) -> Response {
+    chat_result(
+        s.service
+            .list_task_files(&task_id, query.q.as_deref().unwrap_or(""))
+            .await,
+    )
 }
 
 async fn search_public(
@@ -544,9 +717,17 @@ async fn update_task(
     Path(task_id): Path<String>,
     Json(req): Json<UpdateTaskRequest>,
 ) -> impl IntoResponse {
+    let archiving = req.status == Some(lila_protocol::TaskStatus::Archived);
     match state.service.update_task(&task_id, req) {
         Ok(task) => (StatusCode::OK, Json(json!(task))),
-        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => api_err(
+            if archiving {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            e,
+        ),
     }
 }
 

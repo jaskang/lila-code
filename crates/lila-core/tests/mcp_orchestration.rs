@@ -213,6 +213,7 @@ async fn mcp_human_gate_blocks_until_resolved() -> Result<()> {
                 status: GateStatus::Approved,
                 decision_option: Some("Approve & Implement".into()),
                 decision_comment: Some("Looks solid, go ahead".into()),
+                allow_scope: None,
             },
         )
         .await?;

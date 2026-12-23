@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, Text, token, View } from "nsh";
 import {
   Button,
   DropdownMenu,
@@ -6,178 +6,150 @@ import {
   DropdownMenuSeparator,
   Icon,
 } from "nsh-longbridge";
+import { archiveTopic } from "../chat";
 import {
-  appMode,
-  bootApp,
+  activity,
+  attentionCount,
   commandPaletteOpen,
-  coreConnected,
   dialog,
-  newTopic,
+  failures,
   openChat,
-  overview,
+  openProjectPathInIde,
+  openSettings,
   pending,
   pickAndAddProject,
   projects,
-  selectedProjectId,
-  selectedTaskId,
-  settingsTab,
-  sidebarOpen,
-  spaceId,
-  spaces,
-  syncSpace,
-  tasks,
-  activity,
-  failures,
   relays,
-  report,
-  openSettings,
+  selectedTaskId,
+  sidebarOpen,
+  tasks,
 } from "../store";
-import { archiveTopic } from "../chat";
-import { settingsPages } from "../settings";
+import { QuotaPopover } from "./QuotaPopover";
 
-function Status(props: { id: string }) {
-  const label = () =>
-    pending().some((g) => g.task_id === props.id)
-      ? "待确认"
-      : relays()[props.id] || ["starting", "running"].includes(activity()[props.id])
-        ? "运行中"
-        : activity()[props.id] === "failed" || failures()[props.id]
-          ? "失败"
-          : "";
+const selectedCardStyle = () => ({
+  boxShadow: [
+    { x: 0, y: 0, blur: 0, spread: 0.5, color: token("border") },
+    { x: 0, y: 1, blur: 3, color: "#0000000c" },
+  ],
+});
+
+function StatusDot(props: { taskId: string }) {
+  const pendingCnt = () => pending().filter((g) => g.task_id === props.taskId).length;
+  const isRunning = () =>
+    Boolean(relays()[props.taskId]) || ["starting", "running"].includes(activity()[props.taskId]);
+  const isFailed = () =>
+    activity()[props.taskId] === "failed" || Boolean(failures()[props.taskId]);
+
   return (
-    <Text
-      class={`text-xs ${label() === "失败" ? "text-destructive-foreground" : label() === "待确认" ? "text-warning-foreground" : "text-sidebar-primary"}`}
-    >
-      {label()}
-    </Text>
+    <View class="flex-row items-center gap-1">
+      <If when={pendingCnt() > 0}>
+        <View class="h-[17px] min-w-[17px] items-center justify-center rounded-full bg-warning px-1.5">
+          <Text class="text-[11px] font-semibold text-white">{pendingCnt()}</Text>
+        </View>
+      </If>
+      <If when={pendingCnt() === 0 && isRunning()}>
+        <View class="h-[7px] w-[7px] rounded-full bg-info" />
+      </If>
+      <If when={pendingCnt() === 0 && !isRunning() && isFailed()}>
+        <View class="h-[7px] w-[7px] rounded-full bg-destructive" />
+      </If>
+    </View>
   );
 }
 
 export function Sidebar() {
+  const activeSubtasksOf = (projectId: string, chatId: string) =>
+    tasks().filter(
+      (t) => t.project_id === projectId && t.id !== chatId && t.status !== "archived",
+    );
+
   return (
-    <View class="h-full w-[234px] shrink-0">
+    <View class="h-full w-[238px] shrink-0 px-2.5 pb-2.5">
+      {/* Top window row: traffic-light clearance + collapse button (centerline 29px) */}
       <View
         desktop={{ windowDrag: true }}
-        class="h-14 flex-row items-center gap-1 pr-2"
-        style={{ paddingLeft: 78 }}
+        class="h-[52px] flex-row items-center justify-end pt-1.5"
+        style={{ paddingLeft: 66 }}
       >
-        <View class="flex-1 overflow-hidden">
-          <If
-            when={appMode() === "workspace"}
-            else={
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="chevron-left"
-                class="justify-start"
-                onPress={() => appMode.set("workspace")}
-              >
-                返回工作区
-              </Button>
-            }
-          >
-            <DropdownMenu
-              placement="bottom"
-              align="start"
-              trigger={
-                <Button
-                  variant="ghost"
-                  iconEnd="chevron-down"
-                  class="w-full justify-start"
-                  size="sm"
-                >
-                  {spaces().find((s) => s.id === spaceId())?.name ?? "选择空间"}
-                </Button>
-              }
-            >
-              <Each of={spaces()} key={(s) => s.id}>
-                {(s) => (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      if (s().id !== spaceId()) void syncSpace(s().id).catch(report);
-                    }}
-                  >
-                    {s().name}
-                  </DropdownMenuItem>
-                )}
-              </Each>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => dialog("space")}>＋ 新建空间</DropdownMenuItem>
-            </DropdownMenu>
-          </If>
-        </View>
         <Button
           variant="ghost"
           size="xs"
           iconOnly
           icon="chevron-left"
           accessibilityLabel="收起侧栏"
+          class="text-sidebar-foreground/80"
           onPress={() => sidebarOpen.set(false)}
         />
       </View>
-      <If
-        when={appMode() === "settings"}
-        else={
-          <View class="flex-1 gap-1 px-3 pb-2">
-            <Button
-              variant={selectedProjectId() === overview()?.id ? "secondary" : "ghost"}
-              icon="layout-dashboard"
-              size="sm"
-              class="justify-start"
-              onPress={() => openChat(overview()?.chat_id ?? "")}
-            >
-              空间概览
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="search"
-              class="justify-start"
-              tooltip="搜索 (⌘K)"
-              onPress={() => commandPaletteOpen.set(true)}
-            >
-              搜索
-            </Button>
-            <If when={pending().length > 0}>
+
+      <View class="flex-1 gap-0.5">
+        {/* Pending approvals / failed tasks attention entry with right amber pill */}
+        <If when={attentionCount() > 0}>
+          <View
+            role="button"
+            accessibilityLabel="待处理"
+            class="h-8 flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-accent"
+            onPress={() => dialog("pending")}
+          >
+            <View class="h-2 w-2 rounded-full bg-warning" />
+            <Text class="flex-1 text-[13.5px] font-medium text-sidebar-foreground">待处理</Text>
+            <View class="h-[17px] min-w-[17px] items-center justify-center rounded-full bg-warning px-1.5">
+              <Text class="text-[11px] font-semibold text-white">{attentionCount()}</Text>
+            </View>
+          </View>
+        </If>
+
+        {/* Global search with right-aligned ⌘K */}
+        <View
+          role="button"
+          accessibilityLabel="搜索"
+          class="h-8 flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-accent"
+          onPress={() => commandPaletteOpen.set(true)}
+        >
+          <Icon name="search" size="xs" class="text-sidebar-foreground/75" />
+          <Text class="flex-1 text-[13.5px] text-sidebar-foreground">搜索</Text>
+          <Text class="text-[11.5px] text-muted-foreground">⌘K</Text>
+        </View>
+
+        {/* Projects section header */}
+        <View class="mb-1 mt-3.5 flex-row items-center justify-between pl-2.5 pr-0.5">
+          <Text class="text-xs font-medium text-sidebar-foreground/75">项目</Text>
+          <DropdownMenu
+            align="end"
+            trigger={
               <Button
                 variant="ghost"
-                size="sm"
-                icon="activity"
-                class="justify-start"
-                onPress={() => dialog("pending")}
-              >
-                {`待确认   ${pending().length}`}
-              </Button>
-            </If>
-            <View class="mt-3 flex-row items-center justify-between px-2">
-              <Text class="text-xs font-medium text-sidebar-foreground">项目</Text>
-              <DropdownMenu
-                align="end"
-                trigger={
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    icon="plus"
-                    iconOnly
-                    accessibilityLabel="新建项目"
-                    tooltip="新建项目"
-                  />
-                }
-              >
-                <DropdownMenuItem onSelect={() => void pickAndAddProject()}>
-                  打开代码仓库…
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => dialog("project")}>
-                  创建无仓库项目
-                </DropdownMenuItem>
-              </DropdownMenu>
-            </View>
-            <Scroll class="flex-1">
-              <Each of={projects().filter((p) => !p.overview)} key={(p) => p.id}>
-                {(p) => (
-                  <View class="mb-2">
+                size="xs"
+                icon="plus"
+                iconOnly
+                accessibilityLabel="新建项目"
+                class="text-sidebar-foreground/75"
+              />
+            }
+          >
+            <DropdownMenuItem onSelect={() => void pickAndAddProject()}>
+              打开本地目录…
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => dialog("project")}>新建空白项目…</DropdownMenuItem>
+          </DropdownMenu>
+        </View>
+
+        {/* Flat projects (main chat) + active subtasks tree */}
+        <Scroll class="flex-1">
+          <View class="gap-1 py-0.5">
+            <Each of={projects()} key={(p) => p.id}>
+              {(p) => {
+                const isSelected = () => p().chat_id === selectedTaskId();
+                const subtasks = () => activeSubtasksOf(p().id, p().chat_id);
+                const badgeChar = () => Array.from(p().name.trim())[0]?.toUpperCase() ?? "P";
+                return (
+                  <View class="mb-1">
+                    {/* Project main chat row */}
                     <View
-                      class={`h-8 flex-row items-center gap-1 rounded-full border pr-1 ${p().chat_id === selectedTaskId() ? "border-sidebar-border bg-sidebar-accent" : "border-transparent hover:bg-sidebar-accent"}`}
+                      class={`h-8 flex-row items-center gap-1 rounded-lg pr-1 ${
+                        isSelected() ? "bg-sidebar-accent" : "hover:bg-accent"
+                      }`}
+                      style={isSelected() ? selectedCardStyle() : undefined}
                     >
                       <View
                         class="h-full flex-1 flex-row items-center gap-2 pl-2"
@@ -186,20 +158,28 @@ export function Sidebar() {
                         onPress={() => openChat(p().chat_id)}
                       >
                         <View
-                          class={`h-6 w-6 items-center justify-center rounded-md ${p().managed ? "bg-warning/15" : ""}`}
+                          class={`h-[18px] w-[18px] items-center justify-center rounded-[5px] ${
+                            isSelected()
+                              ? "bg-primary"
+                              : "border border-border bg-foreground/8"
+                          }`}
                         >
-                          <Icon
-                            name={p().managed ? "archive" : "folder"}
-                            class={p().managed ? "text-warning-foreground" : "text-sidebar-primary"}
-                            size="xs"
-                          />
+                          <Text
+                            class={`text-[10.5px] font-semibold ${
+                              isSelected() ? "text-primary-foreground" : "text-foreground"
+                            }`}
+                          >
+                            {badgeChar()}
+                          </Text>
                         </View>
                         <Text
-                          class={`flex-1 truncate text-sm font-medium ${p().chat_id === selectedTaskId() ? "text-sidebar-accent-foreground" : "text-sidebar-foreground"}`}
+                          class={`flex-1 truncate text-[13.5px] font-medium ${
+                            isSelected() ? "text-foreground" : "text-sidebar-foreground"
+                          }`}
                         >
                           {p().name}
                         </Text>
-                        <Status id={p().chat_id} />
+                        <StatusDot taskId={p().chat_id} />
                       </View>
                       <DropdownMenu
                         align="start"
@@ -209,130 +189,106 @@ export function Sidebar() {
                             size="xs"
                             iconOnly
                             icon="ellipsis"
-                            accessibilityLabel="项目操作"
+                            accessibilityLabel={`项目操作 ${p().name}`}
+                            iconClass="text-muted-foreground/55"
                           />
                         }
                       >
-                        <DropdownMenuItem onSelect={() => newTopic(p().id)}>
-                          新话题
+                        <DropdownMenuItem onSelect={() => dialog("renameProject", p().id)}>
+                          重命名
                         </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => openProjectPathInIde(p().root_path)}>
+                          在 IDE 中打开
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
                         <DropdownMenuItem onSelect={() => dialog("removeProject", p().id)}>
                           移除项目…
                         </DropdownMenuItem>
                       </DropdownMenu>
                     </View>
-                    <Each
-                      of={tasks().filter(
-                        (t) =>
-                          t.project_id === p().id &&
-                          t.id !== p().chat_id &&
-                          t.status !== "archived",
-                      )}
-                      key={(t) => t.id}
-                    >
-                      {(t) => (
-                        <View
-                          class={`ml-5 h-8 flex-row items-center gap-1 rounded-full border px-1 ${t().id === selectedTaskId() ? "border-sidebar-border bg-sidebar-accent" : "border-transparent hover:bg-sidebar-accent"}`}
-                        >
-                          <View
-                            class="h-full flex-1 flex-row items-center gap-1.5 pl-2"
-                            role="button"
-                            accessibilityLabel={`话题 ${t().title}`}
-                            onPress={() => openChat(t().id)}
-                          >
-                            <Text
-                              class={`flex-1 truncate text-xs ${t().id === selectedTaskId() ? "font-medium text-sidebar-accent-foreground" : "text-sidebar-foreground"}`}
-                            >
-                              {t().title}
-                            </Text>
-                            <Status id={t().id} />
-                          </View>
-                          <DropdownMenu
-                            trigger={
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                iconOnly
-                                icon="ellipsis"
-                                accessibilityLabel="话题操作"
-                              />
-                            }
-                          >
-                            <DropdownMenuItem onSelect={() => dialog("rename", t().id)}>
-                              重命名
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => void archiveTopic(t().id)}>
-                              归档
-                            </DropdownMenuItem>
-                          </DropdownMenu>
-                        </View>
-                      )}
-                    </Each>
+
+                    {/* Active subtasks attached under project with hairline tree connector */}
+                    <If when={subtasks().length > 0}>
+                      <View class="ml-[17px] mt-0.5 gap-0.5 border-l border-sidebar-border pl-2.5">
+                        <Each of={subtasks()} key={(t) => t.id}>
+                          {(t) => {
+                            const subSelected = () => t().id === selectedTaskId();
+                            return (
+                              <View
+                                class={`h-[28px] flex-row items-center gap-1 rounded-lg pr-1 ${
+                                  subSelected() ? "bg-sidebar-accent" : "hover:bg-accent"
+                                }`}
+                                style={subSelected() ? selectedCardStyle() : undefined}
+                              >
+                                <View
+                                  class="h-full flex-1 flex-row items-center gap-1.5 pl-1.5"
+                                  role="button"
+                                  accessibilityLabel={`任务 ${t().title}`}
+                                  onPress={() => openChat(t().id)}
+                                >
+                                  <View
+                                    class={`h-2.5 w-2.5 rounded-full border-[1.5px] ${
+                                      subSelected()
+                                        ? "border-foreground"
+                                        : "border-sidebar-foreground/50"
+                                    }`}
+                                  />
+                                  <Text
+                                    class={`flex-1 truncate text-[13px] ${
+                                      subSelected()
+                                        ? "font-medium text-foreground"
+                                        : "text-sidebar-foreground/85"
+                                    }`}
+                                  >
+                                    {t().title}
+                                  </Text>
+                                  <StatusDot taskId={t().id} />
+                                </View>
+                                <DropdownMenu
+                                  trigger={
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      iconOnly
+                                      icon="ellipsis"
+                                      accessibilityLabel={`任务操作 ${t().title}`}
+                                      iconClass="text-muted-foreground/55"
+                                    />
+                                  }
+                                >
+                                  <DropdownMenuItem onSelect={() => dialog("renameTask", t().id)}>
+                                    重命名
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onSelect={() => void archiveTopic(t().id)}>
+                                    归档
+                                  </DropdownMenuItem>
+                                </DropdownMenu>
+                              </View>
+                            );
+                          }}
+                        </Each>
+                      </View>
+                    </If>
                   </View>
-                )}
-              </Each>
-            </Scroll>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="justify-start"
-              icon="user"
-              onPress={() => dialog("roles")}
-            >
-              空间角色
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="justify-start"
-              icon="archive"
-              onPress={() => dialog("archive")}
-            >
-              已归档
-            </Button>
+                );
+              }}
+            </Each>
           </View>
-        }
-      >
-        <View class="flex-1 gap-1 px-3">
-          <Each of={settingsPages} key={(item) => item.id}>
-            {(item) => (
-              <Button
-                variant={settingsTab() === item().id ? "secondary" : "ghost"}
-                selected={settingsTab() === item().id}
-                icon={item().icon}
-                size="sm"
-                class="justify-start"
-                onPress={() => openSettings(item().id)}
-              >
-                {item().label}
-              </Button>
-            )}
-          </Each>
-        </View>
-      </If>
-      <View class="flex-row items-center justify-between px-3 pb-3 pt-1">
-        <If when={appMode() === "workspace"}>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="settings"
-            accessibilityLabel="应用设置"
-            onPress={() => openSettings("models")}
-          >
-            设置
-          </Button>
-        </If>
-        <If when={!coreConnected()}>
-          <Button
-            variant="ghost"
-            size="xs"
-            class="text-destructive-foreground"
-            tooltip="本地服务离线"
-            onPress={() => void bootApp()}
-          >
-            重新连接
-          </Button>
-        </If>
+        </Scroll>
+      </View>
+
+      {/* Sidebar footer with top hairline border matching prototype .nav-end */}
+      <View class="mt-1.5 flex-row items-center justify-between border-t border-sidebar-border pt-2">
+        <QuotaPopover />
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          icon="settings"
+          accessibilityLabel="应用设置"
+          class="text-sidebar-foreground/85"
+          onPress={() => openSettings("models")}
+        />
       </View>
     </View>
   );

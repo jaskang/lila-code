@@ -5,10 +5,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use lila_protocol::{
     AccessLevel, AgentProfile, ArtifactDiffResponse, ArtifactSummary, ArtifactVersion,
-    ArtifactVersionSummary, CoreEvent, EventEnvelope, GateKind, GateStatus, HumanGate,
-    ModelProviderView, Project, ProviderKind, RuntimeKind, Task, TaskStatus, TranscriptEntry,
-    UsageDailyBucket, UsageModelBreakdown, UsageRange, UsageSummary, Whiteboard, WorkerSession,
-    WorkerStatus,
+    ArtifactVersionSummary, AttachmentRef, CoreEvent, EventEnvelope, GateKind, GateStatus,
+    HumanGate, ModelProviderView, Project, ProviderKind, QueuedMessage, RuntimeKind, Task,
+    TaskKind, TaskOrigin, TaskStatus, TranscriptEntry, UsageDailyBucket, UsageModelBreakdown,
+    UsageRange, UsageSummary, Whiteboard, WorkerSession, WorkerStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -251,14 +251,48 @@ impl Store {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS task_queue (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                item_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS task_attachments (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                is_image INTEGER NOT NULL,
+                rel_path TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS task_allow_patterns (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                pattern TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(task_id, pattern)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
             CREATE INDEX IF NOT EXISTS idx_workers_task ON worker_sessions(task_id);
             CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
             CREATE INDEX IF NOT EXISTS idx_gates_task ON human_gates(task_id);
             CREATE INDEX IF NOT EXISTS idx_event_log_task ON event_log(task_id, seq);
             CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created_at);
+            CREATE INDEX IF NOT EXISTS idx_task_queue_task ON task_queue(task_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id);
+            CREATE INDEX IF NOT EXISTS idx_task_allow_patterns_task ON task_allow_patterns(task_id);
             "#,
         )?;
+
+        ensure_column(&conn, "tasks", "kind", "TEXT NOT NULL DEFAULT '\"subtask\"'")?;
+        ensure_column(&conn, "tasks", "parent_task_id", "TEXT")?;
+        ensure_column(&conn, "tasks", "source_message_id", "TEXT")?;
+        ensure_column(&conn, "tasks", "origin_json", "TEXT")?;
 
         spaces::migrate(&conn)?;
         // Remove legacy auto-seeded built-in role presets (sort_order < 100) while preserving
@@ -333,6 +367,34 @@ impl Store {
         active_skill: Option<String>,
         whiteboard: Whiteboard,
     ) -> Result<Task> {
+        self.create_task_detailed(
+            project_id,
+            title,
+            workspace_path,
+            branch,
+            TaskKind::Subtask,
+            None,
+            None,
+            None,
+            active_skill,
+            whiteboard,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_task_detailed(
+        &self,
+        project_id: String,
+        title: String,
+        workspace_path: String,
+        branch: Option<String>,
+        kind: TaskKind,
+        parent_task_id: Option<String>,
+        source_message_id: Option<String>,
+        origin: Option<TaskOrigin>,
+        active_skill: Option<String>,
+        whiteboard: Whiteboard,
+    ) -> Result<Task> {
         let now = Utc::now();
         let task = Task {
             id: Uuid::new_v4().to_string(),
@@ -341,6 +403,10 @@ impl Store {
             workspace_path,
             branch,
             status: TaskStatus::Active,
+            kind,
+            parent_task_id,
+            source_message_id,
+            origin,
             lead_worker_id: None,
             active_skill,
             whiteboard,
@@ -349,8 +415,8 @@ impl Store {
         };
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO tasks (id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO tasks (id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at, kind, parent_task_id, source_message_id, origin_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 task.id,
                 task.project_id,
@@ -363,6 +429,10 @@ impl Store {
                 serde_json::to_string(&task.whiteboard)?,
                 task.created_at.to_rfc3339(),
                 task.updated_at.to_rfc3339(),
+                serde_json::to_string(&task.kind)?,
+                task.parent_task_id,
+                task.source_message_id,
+                task.origin.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         Ok(task)
@@ -372,12 +442,12 @@ impl Store {
         let conn = self.lock_conn()?;
         let (sql, bound): (&str, Vec<&str>) = match project_id {
             Some(pid) => (
-                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at, kind, parent_task_id, source_message_id, origin_json
                  FROM tasks WHERE project_id = ?1 ORDER BY updated_at DESC",
                 vec![pid],
             ),
             None => (
-                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+                "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at, kind, parent_task_id, source_message_id, origin_json
                  FROM tasks ORDER BY updated_at DESC",
                 vec![],
             ),
@@ -396,7 +466,7 @@ impl Store {
     pub fn get_task(&self, task_id: &str) -> Result<Option<Task>> {
         let conn = self.lock_conn()?;
         conn.query_row(
-            "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at
+            "SELECT id, project_id, title, workspace_path, branch, status, lead_worker_id, active_skill, whiteboard_json, created_at, updated_at, kind, parent_task_id, source_message_id, origin_json
              FROM tasks WHERE id = ?1",
             params![task_id],
             map_task_row,
@@ -436,6 +506,41 @@ impl Store {
         }
         self.get_task(task_id)?
             .ok_or_else(|| anyhow!("task not found: {task_id}"))
+    }
+
+    pub fn update_project_name(&self, project_id: &str, name: &str) -> Result<Project> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            bail!("请填写项目名称");
+        }
+        let now = Utc::now();
+        {
+            let conn = self.lock_conn()?;
+            let affected = conn.execute(
+                "UPDATE projects SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![trimmed, now.to_rfc3339(), project_id],
+            )?;
+            if affected == 0 {
+                bail!("project not found: {project_id}");
+            }
+            conn.execute(
+                "UPDATE tasks SET title = ?1, updated_at = ?2
+                 WHERE id IN (SELECT chat_id FROM space_projects WHERE project_id = ?3)",
+                params![trimmed, now.to_rfc3339(), project_id],
+            )?;
+        }
+        self.get_project(project_id)?
+            .ok_or_else(|| anyhow!("project not found after rename: {project_id}"))
+    }
+
+    pub fn clear_worker_native_sessions(&self, task_id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE worker_sessions SET native_session_id = NULL, updated_at = ?1 WHERE task_id = ?2",
+            params![now, task_id],
+        )?;
+        Ok(())
     }
 
     pub fn delete_project(&self, project_id: &str) -> Result<()> {
@@ -1094,6 +1199,75 @@ impl Store {
                 CoreEvent::WorkerTurnCompleted { worker_id, .. } => {
                     last_idx_by_worker.remove(&worker_id);
                 }
+                CoreEvent::ContextCleared { .. } => {
+                    last_idx_by_worker.clear();
+                    entries.push(TranscriptEntry {
+                        id: format!("ev-{}", ev.seq),
+                        seq: ev.seq,
+                        worker_id: String::new(),
+                        role: "system".to_string(),
+                        text: "上下文已清空".to_string(),
+                        is_thought: false,
+                        is_tool: false,
+                        is_error: false,
+                        tool_detail: None,
+                        entry_kind: Some("context_cleared".to_string()),
+                        metadata: None,
+                    });
+                }
+                CoreEvent::TaskCardCreated {
+                    subtask_id,
+                    title,
+                    summary,
+                    ..
+                } => {
+                    last_idx_by_worker.clear();
+                    entries.push(TranscriptEntry {
+                        id: format!("ev-{}", ev.seq),
+                        seq: ev.seq,
+                        worker_id: String::new(),
+                        role: "system".to_string(),
+                        text: title.clone(),
+                        is_thought: false,
+                        is_tool: false,
+                        is_error: false,
+                        tool_detail: None,
+                        entry_kind: Some("task_card".to_string()),
+                        metadata: Some(serde_json::json!({
+                            "subtask_id": subtask_id,
+                            "title": title,
+                            "summary": summary,
+                        })),
+                    });
+                }
+                CoreEvent::UserMessageMeta {
+                    worker_id,
+                    text,
+                    metadata,
+                    ..
+                } => {
+                    if let Some(wf) = worker_filter {
+                        if wf != worker_id {
+                            continue;
+                        }
+                    }
+                    last_idx_by_worker.clear();
+                    let idx = entries.len();
+                    entries.push(TranscriptEntry {
+                        id: format!("ev-{}", ev.seq),
+                        seq: ev.seq,
+                        worker_id: worker_id.clone(),
+                        role: "user".to_string(),
+                        text,
+                        is_thought: false,
+                        is_tool: false,
+                        is_error: false,
+                        tool_detail: None,
+                        entry_kind: Some("message".to_string()),
+                        metadata: Some(metadata),
+                    });
+                    last_idx_by_worker.insert(worker_id, idx);
+                }
                 CoreEvent::WorkerMessageDelta {
                     worker_id,
                     role,
@@ -1137,6 +1311,8 @@ impl Store {
                             is_tool: false,
                             is_error: false,
                             tool_detail: None,
+                            entry_kind: Some(if is_thought { "thought" } else { "message" }.to_string()),
+                            metadata: None,
                         });
                         last_idx_by_worker.insert(worker_id, idx);
                     }
@@ -1164,6 +1340,8 @@ impl Store {
                         is_tool: true,
                         is_error: false,
                         tool_detail: summarize_tool_detail(&detail),
+                        entry_kind: Some("tool".to_string()),
+                        metadata: if detail.is_null() { None } else { Some(detail) },
                     });
                     last_idx_by_worker.insert(worker_id, idx);
                 }
@@ -1186,6 +1364,8 @@ impl Store {
                         is_tool: false,
                         is_error: true,
                         tool_detail: None,
+                        entry_kind: Some("error".to_string()),
+                        metadata: None,
                     });
                     last_idx_by_worker.insert(worker_id, idx);
                 }
@@ -1202,6 +1382,232 @@ impl Store {
             .optional()?
             .flatten();
         Ok(seq.unwrap_or(0))
+    }
+
+    // ---- Task Queue ----
+    pub fn enqueue_message(&self, item: &QueuedMessage) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO task_queue (id, task_id, item_json, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                item.id,
+                item.task_id,
+                serde_json::to_string(item)?,
+                item.created_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_queue(&self, task_id: &str) -> Result<Vec<QueuedMessage>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT item_json FROM task_queue WHERE task_id = ?1 ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            if let Ok(item) = serde_json::from_str::<QueuedMessage>(&raw?) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_queues(&self) -> Result<std::collections::HashMap<String, Vec<QueuedMessage>>> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT task_id, item_json FROM task_queue ORDER BY rowid ASC")?;
+        let mut rows = stmt.query([])?;
+        let mut out: std::collections::HashMap<String, Vec<QueuedMessage>> = Default::default();
+        while let Some(r) = rows.next()? {
+            let tid: String = r.get(0)?;
+            let raw: String = r.get(1)?;
+            if let Ok(item) = serde_json::from_str::<QueuedMessage>(&raw) {
+                out.entry(tid).or_default().push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn pop_queue_head(&self, task_id: &str) -> Result<Option<QueuedMessage>> {
+        let conn = self.lock_conn()?;
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, item_json FROM task_queue WHERE task_id = ?1 ORDER BY rowid ASC LIMIT 1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, raw)) = row else {
+            return Ok(None);
+        };
+        conn.execute("DELETE FROM task_queue WHERE id = ?1", params![id])?;
+        Ok(Some(serde_json::from_str(&raw)?))
+    }
+
+    pub fn take_queue_item(&self, task_id: &str, item_id: &str) -> Result<Option<QueuedMessage>> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT item_json FROM task_queue WHERE task_id = ?1 AND id = ?2",
+                params![task_id, item_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        conn.execute(
+            "DELETE FROM task_queue WHERE task_id = ?1 AND id = ?2",
+            params![task_id, item_id],
+        )?;
+        Ok(Some(serde_json::from_str(&raw)?))
+    }
+
+    pub fn delete_queue_item(&self, task_id: &str, item_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute(
+            "DELETE FROM task_queue WHERE task_id = ?1 AND id = ?2",
+            params![task_id, item_id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    // ---- Attachments ----
+    pub fn insert_attachment(&self, att: &AttachmentRef, rel_path: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO task_attachments (id, task_id, name, mime, size, is_image, rel_path, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                att.id,
+                att.task_id,
+                att.name,
+                att.mime,
+                att.size as i64,
+                att.is_image as i64,
+                rel_path,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_attachment(&self, id: &str) -> Result<Option<(AttachmentRef, String)>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, task_id, name, mime, size, is_image, rel_path FROM task_attachments WHERE id = ?1",
+            params![id],
+            |r| {
+                let att = AttachmentRef {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    name: r.get(2)?,
+                    mime: r.get(3)?,
+                    size: r.get::<_, i64>(4)?.max(0) as u64,
+                    is_image: r.get::<_, i64>(5)? != 0,
+                };
+                let rel_path: String = r.get(6)?;
+                Ok((att, rel_path))
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_attachments_by_ids(
+        &self,
+        task_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<(AttachmentRef, String)>> {
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some((att, rel)) = self.get_attachment(id)? {
+                if att.task_id == task_id {
+                    out.push((att, rel));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- Task Command Allow-Patterns ----
+    pub fn add_allow_pattern(&self, task_id: &str, pattern: &str) -> Result<()> {
+        let p = pattern.trim();
+        if p.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO task_allow_patterns (id, task_id, pattern, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![Uuid::new_v4().to_string(), task_id, p, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_allow_patterns(&self, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT pattern FROM task_allow_patterns WHERE task_id = ?1 ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn task_usage_tokens_since(
+        &self,
+        task_id: &str,
+        since_rfc3339: Option<&str>,
+    ) -> Result<(i64, Option<String>)> {
+        let conn = self.lock_conn()?;
+        let (tokens, model): (i64, Option<String>) = if let Some(since) = since_rfc3339 {
+            let sum: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+                 FROM usage_records WHERE task_id = ?1 AND created_at > ?2",
+                params![task_id, since],
+                |r| r.get(0),
+            )?;
+            let last_model: Option<String> = conn
+                .query_row(
+                    "SELECT model FROM usage_records WHERE task_id = ?1 AND created_at > ?2 ORDER BY created_at DESC LIMIT 1",
+                    params![task_id, since],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            (sum, last_model)
+        } else {
+            let sum: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+                 FROM usage_records WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )?;
+            let last_model: Option<String> = conn
+                .query_row(
+                    "SELECT model FROM usage_records WHERE task_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                    params![task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            (sum, last_model)
+        };
+        Ok((tokens, model))
+    }
+
+    pub fn last_context_clear_time(&self, task_id: &str) -> Result<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT timestamp FROM event_log
+             WHERE task_id = ?1 AND payload_json LIKE '%\"context_cleared\"%'
+             ORDER BY seq DESC LIMIT 1",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     // ---- Key-Value Settings ----
@@ -1580,9 +1986,23 @@ fn parse_dt(s: String) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
+fn ensure_column(conn: &Connection, table: &str, col: &str, def: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == col);
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"), [])?;
+    }
+    Ok(())
+}
+
 fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let status_s: String = row.get(5)?;
     let wb_s: String = row.get(8)?;
+    let kind_s: String = row.get(11)?;
+    let origin_s: Option<String> = row.get(14)?;
     Ok(Task {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -1590,6 +2010,10 @@ fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         workspace_path: row.get(3)?,
         branch: row.get(4)?,
         status: serde_json::from_str(&status_s).unwrap_or(TaskStatus::Active),
+        kind: serde_json::from_str(&kind_s).unwrap_or(TaskKind::Subtask),
+        parent_task_id: row.get(12)?,
+        source_message_id: row.get(13)?,
+        origin: origin_s.and_then(|s| serde_json::from_str(&s).ok()),
         lead_worker_id: row.get(6)?,
         active_skill: row.get(7)?,
         whiteboard: serde_json::from_str(&wb_s).unwrap_or_default(),

@@ -44,6 +44,10 @@ pub struct TranscriptEntry {
     pub is_error: bool,
     #[serde(default)]
     pub tool_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +148,22 @@ pub struct ResolveGateRequest {
     pub status: GateStatus,
     pub decision_option: Option<String>,
     pub decision_comment: Option<String>,
+    #[serde(default)]
+    pub allow_scope: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadAttachmentRequest {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoFileEntry {
+    pub path: String,
+    pub name: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

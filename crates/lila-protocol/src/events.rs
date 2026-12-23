@@ -92,4 +92,22 @@ pub enum CoreEvent {
     QuotaUpdated {
         snapshot: QuotaSnapshot,
     },
+    ContextCleared {
+        task_id: String,
+    },
+    QueueChanged {
+        task_id: String,
+    },
+    TaskCardCreated {
+        task_id: String,
+        subtask_id: String,
+        title: String,
+        summary: String,
+    },
+    UserMessageMeta {
+        task_id: String,
+        worker_id: String,
+        text: String,
+        metadata: Value,
+    },
 }

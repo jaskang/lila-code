@@ -3,15 +3,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use base64::Engine as _;
 use lila_protocol::{
     AgentProfile, ArtifactDiffResponse, ArtifactSummary, ArtifactVersion, ArtifactVersionSummary,
-    CloneSkillRequest, CloneSkillResponse, CoreEvent, CreateGateRequest, CreateProjectRequest,
-    CreateProviderRequest, CreateTaskRequest, EventEnvelope, GateKind, GateStatus, GitDiffResponse,
-    HealthResponse, HumanGate, LocalAgentStatus, ModelProviderView, Project, ProviderTestResult,
-    QuotaSnapshot, ResolveGateRequest, RuntimeKind, RuntimePathsRequest, RuntimePathsResponse,
-    SkillContentResponse, SkillScope, SkillSummary, SpawnWorkerRequest, Task, TaskStatus,
-    TranscriptEntry, UpdateProviderRequest, UpdateTaskRequest, UpsertProfileRequest, UsageRange,
-    UsageSummary, Whiteboard, WorkerSession, WorkerStatus, WriteArtifactRequest,
+    AttachmentRef, CloneSkillRequest, CloneSkillResponse, ContextUsage, CoreEvent,
+    CreateGateRequest, CreateProjectRequest, CreateProviderRequest, CreateTaskRequest,
+    EventEnvelope, GateKind, GateStatus, GitDiffResponse, HealthResponse, HumanGate,
+    LocalAgentStatus, ModelProviderView, Project, ProviderTestResult, QuotaSnapshot, RepoFileEntry,
+    ResolveGateRequest, RuntimeKind, RuntimePathsRequest, RuntimePathsResponse,
+    SkillContentResponse, SkillScope, SkillSummary, SpawnSubtaskRequest, SpawnWorkerRequest, Task,
+    TaskKind, TaskStatus, TranscriptEntry, UpdateProviderRequest, UpdateTaskRequest,
+    UploadAttachmentRequest, UpsertProfileRequest, UsageRange, UsageSummary, Whiteboard,
+    WorkerSession, WorkerStatus, WriteArtifactRequest,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
@@ -455,10 +458,9 @@ impl CoreService {
     fn require_inactive(&self, id: &str, removing_project: bool) -> Result<()> {
         let (_, overview, main) = self.store.space_of(id)?;
         if overview || (main && !removing_project) {
-            bail!("保留项目群聊和空间概览")
+            bail!("项目主群聊不可归档或删除")
         }
         if self.relays.lock().unwrap().contains_key(id)
-            || !self.list_gates(Some(id), true)?.is_empty()
             || self.list_workers(id)?.iter().any(|w| {
                 matches!(
                     w.status,
@@ -466,9 +468,276 @@ impl CoreService {
                 )
             })
         {
-            bail!("请先停止运行并处理待确认事项")
+            bail!("任务正在运行中，请先停止后再操作")
+        }
+        if !self.list_gates(Some(id), true)?.is_empty() {
+            bail!("任务存在待审批事项，请先处理后再操作")
+        }
+        if !self.store.list_queue(id)?.is_empty() {
+            bail!("任务存在未发送的排队消息，请先处理或取消后再操作")
         }
         Ok(())
+    }
+
+    pub fn rename_project(&self, project_id: &str, name: &str) -> Result<Project> {
+        let updated = self.store.update_project_name(project_id, name)?;
+        self.space_change(None, Ok(updated))
+    }
+
+    pub async fn spawn_subtask(
+        &self,
+        parent_task_id: &str,
+        req: SpawnSubtaskRequest,
+    ) -> Result<Task> {
+        let parent = self
+            .store
+            .get_task(parent_task_id)?
+            .ok_or_else(|| anyhow!("父对话不存在"))?;
+        let summary = req.summary.trim();
+        if summary.is_empty() {
+            bail!("请提供专项任务摘要");
+        }
+        let title = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                summary
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(summary)
+                    .trim()
+                    .chars()
+                    .take(32)
+                    .collect()
+            });
+        let branch = git::current_branch(Path::new(&parent.workspace_path)).await;
+        let wb = Whiteboard {
+            goal: Some(
+                req.goal
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(summary)
+                    .to_string(),
+            ),
+            ..Whiteboard::default()
+        };
+        let subtask = self.store.create_task_detailed(
+            parent.project_id.clone(),
+            title.clone(),
+            parent.workspace_path.clone(),
+            branch,
+            TaskKind::Subtask,
+            Some(parent.id.clone()),
+            req.source_message_id,
+            None,
+            None,
+            wb,
+        )?;
+        self.emit(
+            Some(parent.id.clone()),
+            CoreEvent::TaskCardCreated {
+                task_id: parent.id.clone(),
+                subtask_id: subtask.id.clone(),
+                title: subtask.title.clone(),
+                summary: summary.chars().take(240).collect(),
+            },
+        )?;
+        self.emit(
+            Some(subtask.id.clone()),
+            CoreEvent::TaskCreated {
+                task_id: subtask.id.clone(),
+                project_id: subtask.project_id.clone(),
+                title: subtask.title.clone(),
+            },
+        )?;
+        self.emit(None, CoreEvent::SpaceChanged { space_id: None })?;
+        Ok(subtask)
+    }
+
+    pub async fn clear_task_context(&self, task_id: &str) -> Result<()> {
+        let _task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("任务不存在"))?;
+        if self.relays.lock().unwrap().contains_key(task_id)
+            || self.list_workers(task_id)?.iter().any(|w| {
+                matches!(
+                    w.status,
+                    WorkerStatus::Starting | WorkerStatus::Running | WorkerStatus::WaitingApproval
+                )
+            })
+        {
+            bail!("任务正在运行中，无法清空上下文")
+        }
+        let workers = self.store.list_workers(task_id)?;
+        for w in workers {
+            let _ = self.close_worker(&w.id).await;
+        }
+        self.store.clear_worker_native_sessions(task_id)?;
+        self.emit(
+            Some(task_id.to_string()),
+            CoreEvent::ContextCleared {
+                task_id: task_id.to_string(),
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn task_context_usage(&self, task_id: &str) -> Result<ContextUsage> {
+        let _task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("任务不存在"))?;
+        let since = self.store.last_context_clear_time(task_id)?;
+        let (recorded_tokens, last_model) =
+            self.store.task_usage_tokens_since(task_id, since.as_deref())?;
+
+        let entries = self.store.list_task_transcript(task_id, None)?;
+        let start_idx = entries
+            .iter()
+            .rposition(|e| e.entry_kind.as_deref() == Some("context_cleared"))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let char_count: usize = entries[start_idx..]
+            .iter()
+            .filter(|e| !e.is_thought)
+            .map(|e| e.text.chars().count())
+            .sum();
+        let estimated_from_text = ((char_count as f64) / 3.0).ceil() as i64;
+        let used_tokens = recorded_tokens.max(estimated_from_text);
+
+        let model = last_model.or_else(|| {
+            self.store
+                .list_workers(task_id)
+                .ok()
+                .and_then(|ws| ws.into_iter().last().map(|w| w.model))
+        });
+        let max_tokens = model_context_window(model.as_deref());
+        let ratio = ((used_tokens as f64) / (max_tokens.max(1) as f64)).clamp(0.0, 1.0);
+        Ok(ContextUsage {
+            used_tokens,
+            max_tokens,
+            ratio,
+            model,
+        })
+    }
+
+    pub async fn compact_task_context(&self, task_id: &str) -> Result<ContextUsage> {
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("任务不存在"))?;
+        if self.relays.lock().unwrap().contains_key(task_id)
+            || self.list_workers(task_id)?.iter().any(|w| {
+                matches!(
+                    w.status,
+                    WorkerStatus::Starting | WorkerStatus::Running | WorkerStatus::WaitingApproval
+                )
+            })
+        {
+            bail!("任务正在运行中，无法压缩上下文")
+        }
+
+        let entries = self.store.list_task_transcript(task_id, None)?;
+        let start_idx = entries
+            .iter()
+            .rposition(|e| e.entry_kind.as_deref() == Some("context_cleared"))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let recent_lines: Vec<String> = entries[start_idx..]
+            .iter()
+            .filter(|e| !e.is_thought && !e.is_tool && !e.is_error && !e.text.trim().is_empty())
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|e| {
+                let prefix = if e.role == "user" { "用户" } else { "回复" };
+                let snippet: String = e.text.trim().chars().take(120).collect();
+                format!("- {prefix}：{snippet}")
+            })
+            .collect();
+
+        if !recent_lines.is_empty() {
+            let mut wb = task.whiteboard.clone();
+            wb.status_note = Some(format!("上下文压缩摘要：\n{}", recent_lines.join("\n")));
+            self.update_whiteboard(task_id, wb)?;
+        }
+
+        self.clear_task_context(task_id).await?;
+        self.task_context_usage(task_id)
+    }
+
+    pub fn upload_attachment(
+        &self,
+        task_id: &str,
+        req: UploadAttachmentRequest,
+    ) -> Result<AttachmentRef> {
+        let _task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("任务不存在"))?;
+        let raw_b64 = req
+            .data_base64
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&req.data_base64);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64.trim())
+            .map_err(|_| anyhow!("附件内容编码无效"))?;
+        const MAX_BYTES: usize = 15 * 1024 * 1024;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            bail!("附件大小须在 1 字节至 15 MB 之间");
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let clean_name = sanitize_attachment_name(&req.name);
+        let mime = if req.mime.trim().is_empty() {
+            guess_mime(&clean_name).to_string()
+        } else {
+            req.mime.trim().to_string()
+        };
+        let is_image = mime.starts_with("image/");
+
+        let rel_path = format!("attachments/{task_id}/{id}-{clean_name}");
+        let abs_path = self.config.data_dir.join(&rel_path);
+        if let Some(parent) = abs_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&abs_path, &bytes)?;
+
+        let att = AttachmentRef {
+            id,
+            task_id: task_id.to_string(),
+            name: clean_name,
+            mime,
+            size: bytes.len() as u64,
+            is_image,
+        };
+        self.store.insert_attachment(&att, &rel_path)?;
+        Ok(att)
+    }
+
+    pub fn read_attachment(&self, id: &str) -> Result<Option<(AttachmentRef, Vec<u8>)>> {
+        let Some((att, rel)) = self.store.get_attachment(id)? else {
+            return Ok(None);
+        };
+        let abs = self.config.data_dir.join(&rel);
+        let bytes = std::fs::read(&abs)?;
+        Ok(Some((att, bytes)))
+    }
+
+    pub async fn list_task_files(&self, task_id: &str, query: &str) -> Result<Vec<RepoFileEntry>> {
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("任务不存在"))?;
+        Ok(git::list_workspace_files(Path::new(&task.workspace_path), query, 60).await)
     }
 
     pub async fn delete_project(&self, project_id: &str) -> Result<()> {
@@ -1171,6 +1440,42 @@ impl CoreService {
                     options,
                     metadata,
                 } => {
+                    // Check task-scoped command allow-patterns ("本话题允许同类")
+                    if let Some(sig) = extract_command_pattern(&title, &summary, &metadata) {
+                        let allowed = self
+                            .store
+                            .list_allow_patterns(&task_id)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|p| p == &sig);
+                        if allowed {
+                            if let Some(session) =
+                                self.active_workers.lock().await.get(&worker_id).cloned()
+                            {
+                                let _ = session
+                                    .respond_approval(
+                                        &request_id,
+                                        ApprovalDecision::Approve {
+                                            option_id: None,
+                                            comment: Some("已按本话题同类命令白名单自动放行".into()),
+                                        },
+                                    )
+                                    .await;
+                                let _ = self.emit(
+                                    Some(task_id.clone()),
+                                    CoreEvent::WorkerToolActivity {
+                                        task_id: task_id.clone(),
+                                        worker_id: worker_id.clone(),
+                                        tool_name: "自动放行同类命令".to_string(),
+                                        status: "approved".to_string(),
+                                        detail: serde_json::json!({ "pattern": sig, "summary": summary }),
+                                    },
+                                );
+                                continue;
+                            }
+                        }
+                    }
+
                     let _ = self.store.update_worker_status(
                         &worker_id,
                         WorkerStatus::WaitingApproval,
@@ -1557,6 +1862,17 @@ impl CoreService {
             req.decision_comment.clone(),
         )?;
 
+        if resolved.status == GateStatus::Approved
+            && resolved.kind == GateKind::PermissionApproval
+            && req.allow_scope.as_deref() == Some("task_pattern")
+        {
+            if let Some(sig) =
+                extract_command_pattern(&resolved.title, &resolved.summary, &resolved.metadata)
+            {
+                let _ = self.store.add_allow_pattern(&resolved.task_id, &sig);
+            }
+        }
+
         // Forward approval decision back to waiting runtime process if applicable
         if let Some(pending) = self.runtime_approvals.lock().await.remove(gate_id) {
             if let Some(session) = self
@@ -1635,5 +1951,116 @@ impl CoreService {
 
     pub fn list_recent_events(&self, task_id: &str, limit: usize) -> Result<Vec<EventEnvelope>> {
         self.store.list_recent_events(task_id, limit)
+    }
+}
+
+fn model_context_window(model: Option<&str>) -> i64 {
+    let m = model.unwrap_or_default().to_lowercase();
+    if m.contains("gemini") {
+        1_000_000
+    } else if m.contains("gpt-5") || m.contains("codex") || m.contains("o3") || m.contains("o4") {
+        400_000
+    } else {
+        200_000
+    }
+}
+
+fn sanitize_attachment_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("file")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+        .take(120)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "attachment.bin".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn guess_mime(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".md") || lower.ends_with(".txt") || lower.ends_with(".log") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Extracts a deterministic, conservative command signature for "本话题允许同类".
+/// Rejects wildcarding across shell chaining operators (`&&`, `||`, `;`, `|`, `` ` ``, `$(`).
+pub(crate) fn extract_command_pattern(
+    title: &str,
+    summary: &str,
+    metadata: &Value,
+) -> Option<String> {
+    let raw = metadata
+        .pointer("/params/command")
+        .and_then(|v| {
+            v.as_str().map(ToString::to_string).or_else(|| {
+                v.as_array().map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+            })
+        })
+        .or_else(|| {
+            metadata
+                .pointer("/toolCall/rawInput/command")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            metadata
+                .pointer("/toolCall/title")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            if !summary.trim().is_empty() {
+                Some(summary.trim().to_string())
+            } else if !title.trim().is_empty() {
+                Some(title.trim().to_string())
+            } else {
+                None
+            }
+        })?;
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // If shell chaining or substitution is present, match only the exact command string.
+    if ["&&", "||", ";", "|", "`", "$("].iter().any(|op| trimmed.contains(op)) {
+        return Some(format!("exact:{trimmed}"));
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let bin = tokens[0].rsplit('/').next().unwrap_or(tokens[0]);
+    if tokens.len() >= 2 && !tokens[1].starts_with('-') {
+        Some(format!("cmd:{bin} {}", tokens[1]))
+    } else {
+        Some(format!("cmd:{bin}"))
     }
 }

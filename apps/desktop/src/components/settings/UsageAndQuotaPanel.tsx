@@ -25,23 +25,22 @@ function formatLatency(ms: number): string {
 
 export function UsageAndQuotaPanel() {
   return (
-    <View class="gap-8">
+    <View class="gap-6">
       {/* Live Quotas — Flat Side-by-Side Hairline Container */}
-      <View class="gap-2.5">
+      <View class="gap-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">订阅额度</Text>
+          <Text class="text-[13.5px] font-semibold text-foreground">订阅额度</Text>
           <Button
-            variant="ghost"
-            size="xs"
+            variant="outline"
+            size="sm"
             loading={quotaLoading()}
-            class="text-muted-foreground"
             onPress={() => void refreshQuota(true)}
           >
             刷新
           </Button>
         </View>
 
-        <View class="flex-row rounded-lg border border-border bg-card shadow-xs">
+        <View class="flex-row rounded-xl border border-border bg-background">
           {/* Antigravity */}
           <View class="flex-1 gap-3 p-4">
             <View class="flex-row items-center justify-between">
@@ -103,30 +102,41 @@ export function UsageAndQuotaPanel() {
       </View>
 
       {/* Local Usage Analytics — Single Unified 4-Column Metric Strip */}
-      <View class="gap-2.5">
+      <View class="gap-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-muted-foreground">本地用量</Text>
-          <View class="flex-row items-center gap-0.5">
+          <Text class="text-[13.5px] font-semibold text-foreground">本地用量</Text>
+          <View class="flex-row items-center gap-0.5 rounded-[9px] bg-soft p-[3px]">
             {(
               [
                 ["today", "今日"],
                 ["days7", "7 天"],
                 ["days30", "30 天"],
               ] as Array<[UsageRange, string]>
-            ).map(([r, label]) => (
-              <Button
-                variant={usageRange() === r ? "secondary" : "ghost"}
-                size="xs"
-                class={usageRange() === r ? "font-medium text-foreground" : "text-muted-foreground"}
-                onPress={() => void refreshUsage(r)}
-              >
-                {label}
-              </Button>
-            ))}
+            ).map(([r, label]) => {
+              const active = () => usageRange() === r;
+              return (
+                <View
+                  role="button"
+                  accessibilityLabel={label}
+                  class={`h-6 items-center justify-center rounded-[6px] px-2.5 ${
+                    active() ? "border border-border bg-background" : "hover:bg-accent"
+                  }`}
+                  onPress={() => void refreshUsage(r)}
+                >
+                  <Text
+                    class={`text-[12px] ${
+                      active() ? "font-medium text-foreground" : "text-muted-foreground"
+                    }`}
+                  >
+                    {label}
+                  </Text>
+                </View>
+              );
+            })}
           </View>
         </View>
 
-        <View class="flex-row rounded-lg border border-border bg-card shadow-xs">
+        <View class="flex-row rounded-xl border border-border bg-background">
           <View class="flex-1 gap-1 px-4 py-3.5">
             <Text class="text-xs text-muted-foreground">轮次</Text>
             <Text class="text-lg font-semibold text-foreground">
@@ -156,7 +166,7 @@ export function UsageAndQuotaPanel() {
           </View>
         </View>
 
-        <View class="rounded-lg border border-border bg-card shadow-xs">
+        <View class="rounded-xl border border-border bg-background">
           <If
             when={(usageSummary()?.by_model.length ?? 0) > 0}
             else={

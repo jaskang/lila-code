@@ -1,38 +1,44 @@
-import { computed, signal, Storage } from "nsh";
+import { computed, signal } from "nsh";
 import { toast } from "nsh-longbridge";
 import { api } from "./api";
-import type { ChatModel, ChatRole, GroupMessage } from "./types";
+import type { AccessLevel, ChatModel, ChatRole, ChatSendMode, GroupMessage } from "./types";
 import {
   activeProject,
   attachedSkill,
   clearDraft,
-  dialog,
+  composerRevision,
+  coreConnected,
+  draftAttachments,
   draftKey,
+  draftQuote,
+  draftReferences,
+  draftResponderId,
   draftText,
   failures,
-  mentions,
-  modal,
+  loadTaskDetails,
   openChat,
-  providers,
   relays,
   report,
   requestNotificationPermissionIfNeeded,
   roles,
   selectedAccessLevel,
   selectedModelOption,
-  selectedProjectId,
   selectedTaskId,
-  spaceId,
-  syncSpace,
-  tasks,
-  transferTo,
+  syncWorkspace,
   workers,
 } from "./store";
 
-export const members = computed(() =>
-  roles().filter((r) => r.lead || activeProject()?.members.includes(r.id)),
-);
-export const lead = computed(() => roles().find((r) => r.lead));
+export const lead = computed(() => roles().find((r) => r.lead) ?? roles()[0]);
+
+export const activeResponder = computed<ChatRole | undefined>(() => {
+  const id = draftResponderId();
+  if (id) {
+    const found = roles().find((r) => r.id === id);
+    if (found) return found;
+  }
+  return lead();
+});
+
 export function modelFor(role?: ChatRole): ChatModel | null {
   if (role?.model) return role.model;
   const m = selectedModelOption();
@@ -41,64 +47,57 @@ export function modelFor(role?: ChatRole): ChatModel | null {
         model: m.model,
         runtime: m.runtime,
         effort: m.effort ?? null,
-        provider_id: m.providerId ?? null,
+        provider_id: null,
         service_tier: m.serviceTier,
       }
     : null;
 }
-export function describe(role?: ChatRole) {
+
+export function describeRoleModel(role?: ChatRole): string {
   const m = modelFor(role);
-  return m ? [m.model, m.effort].filter(Boolean).join(" · ") : "待选择模型";
+  return m ? [m.model, m.effort].filter(Boolean).join(" · ") : "未配置模型";
 }
 
-export const targets = computed(() => {
-  const ids = mentions().length ? [...mentions()] : [lead()?.id];
-  if (transferTo()) ids.push(transferTo());
-  return ids.map((id) => roles().find((r) => r.id === id)).filter((r): r is ChatRole => !!r);
-});
-export const mentionQuery = computed(() =>
-  activeProject()?.overview
-    ? null
-    : (draftText().match(/(?:^|[\s，。！？、：:])@([^\s@，。！？、：:]*)$/)?.[1] ?? null),
-);
-export function addMention(id: string) {
-  if (!mentions().includes(id)) mentions.set([...mentions(), id]);
-  transferTo.set("");
-  if (mentionQuery() !== null) draftText.set(draftText().slice(0, draftText().lastIndexOf("@")));
+export function accessLabel(level: AccessLevel): string {
+  if (level === "read-only") return "只读";
+  if (level === "full") return "完全权限";
+  return "工作区可写";
 }
-export function changeText(value: string) {
-  if (!activeProject()?.overview) {
-    value = value.replace(
-      /(^|[\s，。！？、：:])@([^\s@，。！？、：:]+)(?=[\s，。！？、：:])/g,
-      (match, prefix, name) => {
-        const role = roles().find((r) => r.name === name);
-        if (!role) return match;
-        if (!mentions().includes(role.id)) mentions.set([...mentions(), role.id]);
-        transferTo.set("");
-        return prefix;
-      },
-    );
+
+export function effectiveAccess(turn: AccessLevel, role?: ChatRole): AccessLevel {
+  const rank: Record<AccessLevel, number> = { "read-only": 0, workspace: 1, full: 2 };
+  const cap = role?.max_access ?? "workspace";
+  return rank[turn] <= rank[cap] ? turn : cap;
+}
+
+export function selectResponder(roleId: string, notifyReplace = false) {
+  const prev = draftResponderId();
+  const nextRole = roles().find((r) => r.id === roleId);
+  if (!nextRole) return;
+  if (notifyReplace && prev && prev !== roleId) {
+    toast(`本轮响应角色已切换为 @${nextRole.name}`);
   }
-  draftText.set(mentions().length ? value.replace(/^\s*[：:，、]\s*/, "") : value);
+  draftResponderId.set(roleId);
 }
-export function moveFirst(id: string) {
-  mentions.set([id, ...mentions().filter((x) => x !== id)]);
-  transferTo.set("");
-}
-export function removeMention(id: string) {
-  mentions.set(mentions().filter((x) => x !== id));
-  transferTo.set("");
-}
-export async function membership(id: string, join: boolean) {
-  const project = activeProject();
-  if (!project) return;
-  try {
-    await api.setMember(project.id, id, join);
-    if (!join && project.id === selectedProjectId()) removeMention(id);
-    await syncSpace();
-  } catch (e) {
-    report(e);
+
+export function setSkillChoice(skillName: string | null, notifyReplace = false) {
+  const prev = attachedSkill();
+  if (notifyReplace && prev && skillName && prev !== skillName) {
+    toast(`本轮技能已替换为 /${skillName}`);
   }
+  attachedSkill.set(skillName);
+}
+
+export function addReference(refLabel: string) {
+  const clean = refLabel.trim();
+  if (!clean) return;
+  if (!draftReferences().includes(clean)) {
+    draftReferences.set([...draftReferences(), clean]);
+  }
+}
+
+export function removeReference(refLabel: string) {
+  draftReferences.set(draftReferences().filter((r) => r !== refLabel));
 }
 
 export const job = computed(() => relays()[selectedTaskId() ?? ""]);
@@ -110,25 +109,23 @@ export const activeWorker = computed(() =>
   ),
 );
 export const busy = computed(() => !!job() || !!activeWorker());
+
 const submitting = signal<string[]>([]);
 export const sending = computed(() => submitting().includes(draftKey()));
-export const shareNotice = signal("");
-const confirmed = new Map<string, string>();
-
 export const failure = computed(() => failures()[selectedTaskId() ?? ""]?.message ?? "");
 
-export function restoreFailed() {
-  const last = failures()[draftKey()];
+export function retryFailed() {
+  const tid = selectedTaskId();
+  if (!tid) return;
+  const last = failures()[tid];
   if (!last) return;
-  if (draftText().trim()) {
-    toast("请先处理当前草稿");
-    return;
-  }
   draftText.set(last.text);
-  transferTo.set("");
-  mentions.set(last.remaining);
+  if (last.remaining[0]) draftResponderId.set(last.remaining[0]);
   attachedSkill.set(last.skill);
+  selectedAccessLevel.set(last.access);
+  composerRevision.set(composerRevision() + 1);
 }
+
 export async function stop() {
   const id = selectedTaskId();
   if (!id) return;
@@ -139,162 +136,162 @@ export async function stop() {
     report(e);
   }
 }
-export async function submit(confirmedNotice = "") {
-  const project = activeProject(),
-    key = draftKey(),
-    sid = spaceId(),
-    value = draftText(),
-    text = value.trim();
-  if (!text || !project || sending() || busy()) return;
-  if (!project.overview && /(^|[\s，。！？、：:])@/.test(value)) {
-    toast("找不到这个角色，请从 @ 列表选择");
+
+export async function submit(modeOverride?: ChatSendMode) {
+  const tid = selectedTaskId();
+  const project = activeProject();
+  const key = draftKey();
+  const rawText = draftText();
+  const text = rawText.trim();
+  const atts = draftAttachments();
+
+  if (!tid || !project || !coreConnected() || sending()) return;
+  if (!text && atts.length === 0) return;
+
+  const responder = activeResponder();
+  if (!responder) {
+    toast("未找到响应角色");
     return;
   }
-  const list = targets();
-  if (!list.length || list.length !== (mentions().length || 1) + (transferTo() ? 1 : 0)) {
-    toast("有角色已移除，请重新选择");
-    mentions.set([]);
-    transferTo.set("");
+  const model = modelFor(responder);
+  if (!model) {
+    toast("请先在设置中配置可用模型，草稿已保留");
     return;
   }
-  const request: GroupMessage = {
-    text,
-    access: selectedAccessLevel(),
-    recipients: [],
-    skill: attachedSkill(),
-    handoff: !!transferTo(),
-    share_confirmed: true,
-  };
-  const destinations: { key: string; signature: string; label: string; api: boolean }[] = [];
-  for (const role of list) {
-    const model = modelFor(role);
-    if (!model) {
-      toast("先在设置里接入一个模型，草稿会保留");
-      return;
-    }
-    const prov = providers().find((p) => p.id === model.provider_id);
-    if (model.runtime === "api-provider" && !prov?.enabled) {
-      toast("服务商不可用，请检查角色配置");
-      return;
-    }
-    request.recipients.push({
-      id: role.id,
-      model,
-      revision: role.revision,
-      endpoint: prov?.base_url ?? null,
-    });
-    const signature = JSON.stringify([
-      model.runtime,
-      model.model,
-      model.provider_id,
-      prov?.base_url,
-    ]);
-    destinations.push({
-      key: "lila.destination." + role.id,
-      signature,
-      label:
-        role.name +
-        " · " +
-        (prov ? prov.name + " / " + prov.base_url : model.runtime) +
-        " · " +
-        model.model,
-      api: !!prov,
-    });
-  }
+
+  const mode: ChatSendMode = modeOverride ?? (busy() ? "enqueue" : "send");
+
   submitting.set([...submitting(), key]);
-  let tid = selectedTaskId();
   try {
-    const checks = await Promise.all(
-      destinations.map(async (d) => {
-        const dest = d.key + "." + key;
-        const old = confirmed.get(dest) ?? (await Storage.getItem(dest).catch(() => null));
-        return (d.api && !confirmed.has(dest)) || (old && old !== d.signature) ? d.label : "";
-      }),
-    );
-    if (
-      draftKey() !== key ||
-      draftText() !== value ||
-      request.access !== selectedAccessLevel() ||
-      busy()
-    )
-      return;
-    const notice = checks.filter(Boolean).join("\n");
-    if (notice && notice !== confirmedNotice) {
-      shareNotice.set(notice);
-      dialog("share");
-      return;
-    }
-    modal.set(null);
-    if (!tid) {
-      const title =
-        text
-          .replace(/^引用消息\s*/, "")
-          .split("\n")[0]
-          .trim() || text;
-      const created = await api.createTask(project.id, Array.from(title).slice(0, 28).join(""));
-      tid = created.id;
-      if (sid === spaceId()) {
-        tasks.set([created, ...tasks().filter((t) => t.id !== tid)]);
-        if (key === draftKey()) {
-          const ids = mentions(),
-            transfer = transferTo();
-          clearDraft(key, value);
-          openChat(tid);
-          draftText.set(mentions().length ? value.replace(/^\s*[：:，、]\s*/, "") : value);
-          mentions.set(ids);
-          transferTo.set(transfer);
-          attachedSkill.set(request.skill);
-        }
+    // Upload any pending local attachments first
+    const uploadedIds: string[] = [];
+    for (const att of atts) {
+      if (att.id) {
+        uploadedIds.push(att.id);
+      } else if (att.dataBase64) {
+        const res = await api.uploadAttachment(tid, {
+          name: att.name,
+          mime: att.mime,
+          data_base64: att.dataBase64,
+        });
+        uploadedIds.push(res.id);
       }
     }
-    submitting.set([...submitting(), tid]);
+
+    const request: GroupMessage = {
+      text,
+      responder: {
+        id: responder.id,
+        revision: responder.revision,
+        model,
+        endpoint: null,
+      },
+      access: selectedAccessLevel(),
+      skill: attachedSkill(),
+      mode,
+      references: draftReferences(),
+      attachments: uploadedIds,
+      quote: draftQuote(),
+    };
+
     await api.chat(tid, request);
-    clearDraft(tid, value);
-    if (key !== tid) clearDraft(key, value);
-    for (const d of destinations) {
-      const dest = d.key + "." + tid;
-      confirmed.set(dest, d.signature);
-      void Storage.setItem(dest, d.signature).catch(() => {});
+    clearDraft(tid, rawText);
+    if (mode === "enqueue") {
+      toast("已加入待发送队列");
+    } else if (mode === "steer") {
+      toast("已立即补充到当前回合");
     }
     void requestNotificationPermissionIfNeeded();
-    if (sid === spaceId()) await syncSpace();
-  } catch (e) {
-    report(e);
-  } finally {
-    submitting.set(submitting().filter((x) => x !== key && x !== tid));
-  }
-}
-
-export async function steer() {
-  const w = activeWorker(),
-    text = draftText(),
-    key = draftKey();
-  if (
-    !text.trim() ||
-    w?.runtime !== "codex" ||
-    w.status !== "running" ||
-    sending() ||
-    mentions().length ||
-    attachedSkill()
-  )
-    return;
-  submitting.set([...submitting(), key]);
-  try {
-    await api.sendPrompt(w.id, text, true);
-    clearDraft(key, text);
+    await syncWorkspace();
+    await loadTaskDetails(tid);
   } catch (e) {
     report(e);
   } finally {
     submitting.set(submitting().filter((x) => x !== key));
   }
 }
+
+export async function sendQueuedItem(itemId: string) {
+  const tid = selectedTaskId();
+  if (!tid) return;
+  try {
+    await api.sendQueueItem(tid, itemId);
+    await syncWorkspace();
+    await loadTaskDetails(tid);
+  } catch (e) {
+    report(e);
+  }
+}
+
+export async function cancelQueuedItem(itemId: string) {
+  const tid = selectedTaskId();
+  if (!tid) return;
+  try {
+    await api.deleteQueueItem(tid, itemId);
+    await syncWorkspace();
+    await loadTaskDetails(tid);
+  } catch (e) {
+    report(e);
+  }
+}
+
+export async function spawnSubtaskFromMessage(summary: string, sourceMessageId?: string) {
+  const tid = selectedTaskId();
+  if (!tid) return;
+  try {
+    const clean = summary.trim();
+    const firstLine =
+      clean
+        .split("\n")
+        .map((l) => l.replace(/^#+\s*/, "").trim())
+        .find((l) => l.length > 0) ?? "专项任务";
+    const title = Array.from(firstLine).slice(0, 28).join("");
+    const subtask = await api.spawnSubtask(tid, {
+      title,
+      summary: clean.slice(0, 240),
+      source_message_id: sourceMessageId,
+      goal: clean.slice(0, 400),
+    });
+    await syncWorkspace(subtask.id);
+    toast(`已拆为专项任务「${subtask.title}」`);
+  } catch (e) {
+    report(e);
+  }
+}
+
+export async function clearCurrentContext() {
+  const tid = selectedTaskId();
+  if (!tid || busy()) return;
+  try {
+    await api.clearContext(tid);
+    await loadTaskDetails(tid);
+    toast("上下文已清空，历史记录与文档已保留");
+  } catch (e) {
+    report(e);
+  }
+}
+
+export async function compactCurrentContext() {
+  const tid = selectedTaskId();
+  if (!tid || busy()) return;
+  try {
+    await api.compactContext(tid);
+    await loadTaskDetails(tid);
+    toast("上下文已压缩并重置会话");
+  } catch (e) {
+    report(e);
+  }
+}
+
 export async function archiveTopic(id: string, restore = false) {
   try {
     const t = await api.updateTask(id, { status: restore ? "active" : "archived" });
-    if (selectedTaskId() === id && !restore) openChat(activeProject()!.chat_id);
-    await syncSpace();
-    if (restore) openChat(t.id);
-    toast(restore ? "已恢复话题" : "已移到「已归档」");
+    if (selectedTaskId() === id && !restore) {
+      const proj = activeProject();
+      if (proj) openChat(proj.chat_id);
+    }
+    await syncWorkspace(restore ? t.id : undefined);
+    toast(restore ? "已恢复专项任务" : "已归档到「项目与归档」");
   } catch (e) {
     report(e);
   }
