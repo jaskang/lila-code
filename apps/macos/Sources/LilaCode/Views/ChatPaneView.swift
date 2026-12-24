@@ -10,6 +10,8 @@ private struct ScrollMetrics: Equatable {
 public struct ChatPaneView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var findFocused: Bool
+    @State private var matchIndex = 0
     @State private var membersPopoverOpen = false
     @State private var progressPopoverOpen = false
     @State private var pinnedToBottom = true
@@ -22,6 +24,12 @@ public struct ChatPaneView: View {
 
     public var body: some View {
         @Bindable var bindableStore = store
+        let blocks = store.groupedBlocks
+        let replying = store.runningMemberName
+        let lastIsRunning = replying.map { lastBlockIsAssistant(blocks: blocks, author: $0) } ?? false
+        let matches = matchingIDs(blocks)
+        let match = matches.indices.contains(matchIndex) ? matches[matchIndex] : matches.first
+        let highlighted = store.findBarOpen ? match : store.highlightedBlockID
 
         VStack(spacing: 0) {
             // Quiet 46pt single header
@@ -47,6 +55,7 @@ public struct ChatPaneView: View {
                     .tracking(-0.18)
                     .foregroundStyle(Radix.textPrimary.color)
                     .lineLimit(1)
+                    .help(store.activeProject?.name ?? "Lila Code")
 
                 // Understated 进行中 N pill popover (only when active)
                 if store.inProgressCount > 0 {
@@ -73,7 +82,7 @@ public struct ChatPaneView: View {
 
                 Spacer()
 
-                // Compact overlapping L / A / C avatar stack + running status
+                // Compact overlapping L / A / C avatar stack
                 if store.activeProject != nil {
                     Button {
                         membersPopoverOpen.toggle()
@@ -85,12 +94,6 @@ public struct ChatPaneView: View {
                                     : Array(store.members.prefix(3))
                                 ForEach(visible) { m in
                                     MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 22)
-                                }
-                            }
-                            if let running = store.runningMemberName {
-                                HStack(spacing: 5) {
-                                    Circle().fill(Radix.blue9.color).frame(width: 6, height: 6)
-                                    ShimmerText("\(running) 运行中", font: .system(size: 12, weight: .medium))
                                 }
                             }
                         }
@@ -147,6 +150,22 @@ public struct ChatPaneView: View {
                 .background(Radix.amber3.color)
             }
 
+            if store.connected && store.legacyCore {
+                HStack {
+                    Text("旧版 Core 暂不支持单次授权、附件、补充消息和翻篇。请在任务结束后重启 Core。")
+                    Spacer()
+                    Button("重新检测") { Task { await store.refreshAll() } }
+                }.font(.callout).padding(8).background(Radix.amber3.color)
+            }
+
+            if let error = store.roomLoadError, let project = store.activeProject {
+                HStack {
+                    Text(error).lineLimit(2).help(error)
+                    Spacer()
+                    Button("重试") { Task { await store.loadRoomDetails(project: project) } }
+                }.font(.callout).padding(8).background(Radix.amber3.color)
+            }
+
             // Optional ⌘F find bar
             if store.findBarOpen {
                 HStack(spacing: 8) {
@@ -156,9 +175,25 @@ public struct ChatPaneView: View {
                     TextField("查找当前对话关键词…", text: $bindableStore.findQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
+                        .focused($findFocused)
+                        .onAppear { findFocused = true }
+                        .onChange(of: store.findQuery) { matchIndex = 0 }
+                        .onExitCommand { store.findBarOpen = false }
+                        .onSubmit { if !matches.isEmpty { matchIndex = (matchIndex + 1) % matches.count } }
+                    if !store.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(matches.isEmpty ? "未找到消息" : "\(min(matchIndex + 1, matches.count))/\(matches.count)")
+                            .font(.caption).monospacedDigit().fixedSize()
+                        if !matches.isEmpty {
+                            Button("上一条", systemImage: "chevron.up") {
+                                matchIndex = (matchIndex + matches.count - 1) % matches.count
+                            }.labelStyle(.iconOnly).buttonStyle(.plain)
+                            Button("下一条", systemImage: "chevron.down") {
+                                matchIndex = (matchIndex + 1) % matches.count
+                            }.labelStyle(.iconOnly).buttonStyle(.plain)
+                        }
+                    }
                     Button {
                         store.findBarOpen = false
-                        store.findQuery = ""
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11))
@@ -174,7 +209,7 @@ public struct ChatPaneView: View {
                 }
             }
 
-            // Body: empty onboarding OR 120Hz message stream + composer
+            // Keep the composer mounted while searching or loading a room.
             if store.activeProject == nil {
                 VStack(spacing: 14) {
                     Text("开始一个项目群聊")
@@ -216,193 +251,207 @@ public struct ChatPaneView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let blocks = filteredBlocks
-                if blocks.isEmpty && store.activeRoomGates.isEmpty && !store.isBusy {
-                    Spacer()
-                    VStack(spacing: 12) {
-                        Text(store.activeProject?.name ?? "")
-                            .font(.system(size: 18, weight: .semibold))
-                            .tracking(-0.3)
-                            .foregroundStyle(Radix.textPrimary.color)
-                        RichComposerView()
-                    }
-                    Spacer()
-                } else {
-                    ScrollViewReader { proxy in
-                        ZStack(alignment: .bottom) {
-                            ScrollView(.vertical) {
-                                VStack(alignment: .leading, spacing: 18) {
-                                    ForEach(store.resolvedRoomGates) { g in
-                                        ResolvedGateRowView(gate: g)
-                                    }
-
-                                    ForEach(Array(blocks.enumerated()), id: \.element.id) { idx, block in
-                                        MessageRowView(
-                                            block: block,
-                                            isLast: idx == blocks.count - 1,
-                                            isRunning: store.isBusy
-                                        )
-                                    }
-
-                                    // Instant responding row the moment a message is sent (before first token/tool arrives)
-                                    if let replyingMember = store.runningMemberName,
-                                       !lastBlockIsAssistant(blocks: blocks, author: replyingMember) {
-                                        PendingReplyRow(memberName: replyingMember)
-                                    }
-
-                                    ForEach(store.pendingRoomGates) { g in
-                                        ConfirmationCardView(gate: g)
-                                    }
-
-                                    // Dynamic clearance matching floating composer so the latest message rests cleanly above it
-                                    Color.clear
-                                        .frame(height: max(84, composerHeight + 6))
-                                        .id("bottom-anchor")
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottom) {
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                if blocks.isEmpty && store.activeRoomGates.isEmpty && !store.isBusy && store.roomLoadError == nil {
+                                    Text(store.activeProject?.name ?? "")
+                                        .font(.title3.weight(.semibold)).lineLimit(2)
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 56)
                                 }
-                                .frame(maxWidth: 760)
-                                .padding(.horizontal, 24)
-                                .padding(.top, 20)
-                                .frame(maxWidth: .infinity)
-                                .background(OverlayScrollBridge(suppressIndicators: store.isResizingPanes))
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .scrollBounceBehavior(.always, axes: .vertical)
-                            .defaultScrollAnchor(.bottom)
-                            .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
-                                let maxOffset = max(0, geo.contentSize.height - geo.visibleRect.height)
-                                let distFromBottom = max(0, maxOffset - geo.contentOffset.y)
-                                return ScrollMetrics(
-                                    contentHeight: floor(geo.contentSize.height),
-                                    visibleWidth: floor(geo.visibleRect.width),
-                                    distanceFromBottom: floor(distFromBottom),
-                                    offsetY: floor(geo.contentOffset.y)
-                                )
-                            } action: { oldValue, newValue in
-                                scrolledFromTop = newValue.offsetY > 4
-                                let widthChanged = abs(newValue.visibleWidth - oldValue.visibleWidth) >= 1
-                                let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
-                                let nearBottom = newValue.distanceFromBottom <= 36
-
-                                // Never trigger scroll jumps while the pane is resizing horizontally (e.g. opening/closing right pane)
-                                guard !widthChanged else { return }
-
-                                if nearBottom {
-                                    pinnedToBottom = true
-                                    showScrollToBottomButton = false
-                                } else if !contentGrew && newValue.distanceFromBottom > 64 {
-                                    pinnedToBottom = false
-                                    showScrollToBottomButton = true
-                                } else if !pinnedToBottom {
-                                    showScrollToBottomButton = newValue.distanceFromBottom > 64
+                                ForEach(store.resolvedRoomGates) { g in
+                                    ResolvedGateRowView(gate: g)
                                 }
-                                if contentGrew && pinnedToBottom && !nearBottom {
-                                    scrollToBottom(proxy, animated: false)
+
+                                ForEach(Array(blocks.enumerated()), id: \.element.id) { idx, block in
+                                    MessageRowView(
+                                        block: block,
+                                        isLast: idx == blocks.count - 1,
+                                        isRunning: lastIsRunning && idx == blocks.count - 1
+                                    )
+                                    .background {
+                                        if highlighted == block.id {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .fill(Radix.blue3.color).padding(-5)
+                                        }
+                                    }
+                                    .id(block.id)
                                 }
+
+                                // Instant responding row the moment a message is sent (before first token/tool arrives)
+                                if let replying, !lastIsRunning {
+                                    PendingReplyRow(memberName: replying)
+                                }
+
+                                ForEach(store.pendingRoomGates) { g in
+                                    ConfirmationCardView(gate: g)
+                                }
+
+                                // Dynamic clearance matching floating composer so the latest message rests cleanly above it
+                                Color.clear
+                                    .frame(height: max(84, composerHeight + 6))
+                                    .id("bottom-anchor")
                             }
-                            .overlay(alignment: .top) {
-                                LinearGradient(
-                                    colors: [Radix.paneBackground.color, Radix.paneBackground.color.opacity(0)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 16)
-                                .opacity(scrolledFromTop ? 1 : 0)
-                                .allowsHitTesting(false)
-                                .animation(.easeOut(duration: 0.16), value: scrolledFromTop)
+                            .frame(maxWidth: 760)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 20)
+                            .frame(maxWidth: .infinity)
+                            .background(OverlayScrollBridge(suppressIndicators: store.isResizingPanes))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .scrollBounceBehavior(.always, axes: .vertical)
+                        .defaultScrollAnchor(.bottom)
+                        .defaultScrollAnchor(.top, for: .alignment)
+                        .onChange(of: highlighted, initial: true) { _, target in
+                            guard let target else { return }
+                            scrollTask?.cancel()
+                            pinnedToBottom = false
+                            scrollTask = Task { @MainActor in
+                                await Task.yield()
+                                guard !Task.isCancelled else { return }
+                                proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: 0.32))
                             }
-                            .clipped()
-                            .onChange(of: store.sendScrollNonce) { _, _ in
+                        }
+                        .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
+                            let maxOffset = max(0, geo.contentSize.height - geo.visibleRect.height)
+                            let distFromBottom = max(0, maxOffset - geo.contentOffset.y)
+                            return ScrollMetrics(
+                                contentHeight: floor(geo.contentSize.height),
+                                visibleWidth: floor(geo.visibleRect.width),
+                                distanceFromBottom: floor(distFromBottom),
+                                offsetY: floor(geo.contentOffset.y)
+                            )
+                        } action: { oldValue, newValue in
+                            scrolledFromTop = newValue.offsetY > 4
+                            let widthChanged = abs(newValue.visibleWidth - oldValue.visibleWidth) >= 1
+                            let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
+                            let nearBottom = newValue.distanceFromBottom <= 36
+
+                            // Never trigger scroll jumps while the pane is resizing horizontally (e.g. opening/closing right pane)
+                            guard !widthChanged else { return }
+
+                            if nearBottom {
                                 pinnedToBottom = true
                                 showScrollToBottomButton = false
-                                scrollToBottom(proxy, animated: true)
+                            } else if !contentGrew && newValue.distanceFromBottom > 64 {
+                                pinnedToBottom = false
+                                showScrollToBottomButton = true
+                            } else if !pinnedToBottom {
+                                showScrollToBottomButton = newValue.distanceFromBottom > 64
                             }
-                            .onChange(of: store.transcript.count) { _, _ in
-                                if pinnedToBottom {
-                                    scrollToBottom(proxy, animated: true)
-                                }
-                            }
-                            .onChange(of: store.transcript.last?.text.count ?? 0) { _, _ in
-                                if pinnedToBottom {
-                                    scrollToBottom(proxy, animated: false)
-                                }
-                            }
-                            .onChange(of: store.runningMemberName) { _, _ in
-                                if pinnedToBottom {
-                                    scrollToBottom(proxy, animated: true)
-                                }
-                            }
-                            .onChange(of: store.selectedProjectID) { _, _ in
-                                pinnedToBottom = true
-                                showScrollToBottomButton = false
+                            if contentGrew && pinnedToBottom && !nearBottom {
                                 scrollToBottom(proxy, animated: false)
                             }
-
-                            // Soft bottom gradient veil behind the floating composer (keeps scrollbar unobstructed on the far right)
+                        }
+                        .overlay(alignment: .top) {
                             LinearGradient(
-                                stops: [
-                                    .init(color: Radix.paneBackground.color.opacity(0), location: 0),
-                                    .init(color: Radix.paneBackground.color.opacity(0.88), location: 0.32),
-                                    .init(color: Radix.paneBackground.color, location: 0.72),
-                                ],
+                                colors: [Radix.paneBackground.color, Radix.paneBackground.color.opacity(0)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .frame(height: composerHeight + 26)
-                            .padding(.trailing, 14)
+                            .frame(height: 16)
+                            .opacity(scrolledFromTop ? 1 : 0)
                             .allowsHitTesting(false)
-
-                            // Floating circular scroll-to-bottom button anchored cleanly above composer
-                            if showScrollToBottomButton {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        AppleHaptics.impact()
-                                        pinnedToBottom = true
-                                        showScrollToBottomButton = false
-                                        scrollToBottom(proxy, animated: true)
-                                    } label: {
-                                        Image(systemName: "arrow.down")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Radix.textPrimary.color)
-                                            .frame(width: 32, height: 32)
-                                            .background(
-                                                Circle()
-                                                    .fill(Radix.popoverSurface.color)
-                                                    .overlay(Circle().strokeBorder(Radix.borderControl.color, lineWidth: 0.5))
-                                                    .shadow(
-                                                        color: .black.opacity(colorScheme == .dark ? 0.45 : 0.12),
-                                                        radius: 10,
-                                                        x: 0,
-                                                        y: 3
-                                                    )
-                                            )
-                                    }
-                                    .buttonStyle(SubtlePressStyle())
-                                }
-                                .padding(.trailing, 22)
-                                .padding(.bottom, composerHeight + 10)
-                                .transition(.opacity.combined(with: .scale(scale: 0.88)))
-                            }
-
-                            // Floating PromptInput hovering cleanly above the full-height scroll view
-                            RichComposerView()
-                                .onGeometryChange(for: CGFloat.self) { proxy in
-                                    floor(proxy.size.height)
-                                } action: { h in
-                                    let clamped = max(84, h)
-                                    if abs(composerHeight - clamped) >= 1 {
-                                        composerHeight = clamped
-                                    }
-                                }
+                            .animation(.easeOut(duration: 0.16), value: scrolledFromTop)
                         }
-                        .animation(AppleMotion.pop, value: showScrollToBottomButton)
+                        .clipped()
+                        .onChange(of: store.sendScrollNonce) { _, _ in
+                            pinnedToBottom = true
+                            showScrollToBottomButton = false
+                            scrollToBottom(proxy, animated: true)
+                        }
+                        .onChange(of: store.transcript.count) { _, _ in
+                            if pinnedToBottom {
+                                scrollToBottom(proxy, animated: true)
+                            }
+                        }
+                        .onChange(of: store.transcript.last?.text.count ?? 0) { _, _ in
+                            if pinnedToBottom {
+                                scrollToBottom(proxy, animated: false)
+                            }
+                        }
+                        .onChange(of: store.runningMemberName) { _, _ in
+                            if pinnedToBottom {
+                                scrollToBottom(proxy, animated: true)
+                            }
+                        }
+                        .onChange(of: store.selectedProjectID) { _, _ in
+                            pinnedToBottom = true
+                            showScrollToBottomButton = false
+                            scrollToBottom(proxy, animated: false)
+                        }
+
+                        // Soft bottom gradient veil behind the floating composer (keeps scrollbar unobstructed on the far right)
+                        LinearGradient(
+                            stops: [
+                                .init(color: Radix.paneBackground.color.opacity(0), location: 0),
+                                .init(color: Radix.paneBackground.color.opacity(0.88), location: 0.32),
+                                .init(color: Radix.paneBackground.color, location: 0.72),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: composerHeight + 26)
+                        .padding(.trailing, 14)
+                        .allowsHitTesting(false)
+
+                        // Floating circular scroll-to-bottom button anchored cleanly above composer
+                        if showScrollToBottomButton {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    AppleHaptics.impact()
+                                    store.findBarOpen = false
+                                    store.highlightedBlockID = nil
+                                    pinnedToBottom = true
+                                    showScrollToBottomButton = false
+                                    scrollToBottom(proxy, animated: true)
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Radix.textPrimary.color)
+                                        .frame(width: 32, height: 32)
+                                        .background(
+                                            Circle()
+                                                .fill(Radix.popoverSurface.color)
+                                                .overlay(Circle().strokeBorder(Radix.borderControl.color, lineWidth: 0.5))
+                                                .shadow(
+                                                    color: .black.opacity(colorScheme == .dark ? 0.45 : 0.12),
+                                                    radius: 10,
+                                                    x: 0,
+                                                    y: 3
+                                                )
+                                        )
+                                }
+                                .buttonStyle(SubtlePressStyle())
+                            }
+                            .padding(.trailing, 22)
+                            .padding(.bottom, composerHeight + 10)
+                            .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                        }
+
+                        // Floating PromptInput hovering cleanly above the full-height scroll view
+                        RichComposerView()
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                floor(proxy.size.height)
+                            } action: { h in
+                                let clamped = max(84, h)
+                                if abs(composerHeight - clamped) >= 1 {
+                                    composerHeight = clamped
+                                }
+                            }
                     }
+                    .coordinateSpace(name: "chat-body")
+                    .animation(AppleMotion.pop, value: showScrollToBottomButton)
                 }
             }
         }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard store.highlightedBlockID == nil, !store.findBarOpen else { return }
         scrollTask?.cancel()
         scrollTask = Task { @MainActor in
             await Task.yield()
@@ -422,10 +471,10 @@ public struct ChatPaneView: View {
         return b.author.caseInsensitiveCompare(author) == .orderedSame
     }
 
-    private var filteredBlocks: [ChatBlock] {
+    private func matchingIDs(_ blocks: [ChatBlock]) -> [String] {
         let q = store.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.groupedBlocks }
-        return store.groupedBlocks.filter { block in
+        guard store.findBarOpen, !q.isEmpty else { return [] }
+        return blocks.filter { block in
             switch block {
             case .user(let e): e.text.lowercased().contains(q)
             case .assistant(let b):
@@ -433,7 +482,7 @@ public struct ChatPaneView: View {
                 b.steps.contains { $0.label.lowercased().contains(q) || ($0.detail?.lowercased().contains(q) ?? false) }
             case .turnPage(_, let l): l.lowercased().contains(q)
             }
-        }
+        }.map(\.id)
     }
 }
 
@@ -453,6 +502,10 @@ private struct MembersPopover: View {
             }
 
             ForEach(store.members) { m in
+                let preferred: RuntimeKind = m.name.lowercased() == "codex" ? .codex : .agy
+                let configured = store.localAgents.first { $0.runtime == preferred }
+                let engine = configured?.available == true ? configured : (store.localAgents.first { $0.available } ?? configured)
+                let ready = engine?.available == true
                 HStack(spacing: 10) {
                     MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 24)
                     VStack(alignment: .leading, spacing: 1) {
@@ -464,13 +517,16 @@ private struct MembersPopover: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(Radix.textSecondary.color)
                         }
+                        Text("\(engine?.displayName ?? preferred.rawValue) · \(engine?.readiness ?? "未检测")")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ready ? Radix.textSecondary.color : Radix.amber11.color)
                         Text(m.maxAccess == .readOnly ? "只读 · 方案与文档" : "工作区可写")
                             .font(.system(size: 11))
-                            .foregroundStyle(Radix.textPlaceholder.color)
+                            .foregroundStyle(Radix.textSecondary.color)
                     }
                     Spacer()
                     Circle()
-                        .fill(store.runningMemberName == m.name ? Radix.blue9.color : Radix.jade9.color)
+                        .fill(store.runningMemberName == m.name ? Radix.blue9.color : (ready ? Radix.jade9.color : Radix.gray10.color))
                         .frame(width: 7, height: 7)
                 }
             }
@@ -498,7 +554,7 @@ private struct MembersPopover: View {
             .padding(.horizontal, -8)
         }
         .padding(14)
-        .frame(width: 256)
+        .frame(width: 286)
     }
 }
 

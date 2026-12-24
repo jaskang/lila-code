@@ -38,7 +38,13 @@ public struct CommandPaletteView: View {
                 store.commandPaletteOpen = false
                 Task {
                     await store.selectProject(hit.projectID)
-                    if hit.kind == "artifact", let name = hit.artifactName {
+                    guard store.selectedProjectID == hit.projectID else { return }
+                    if let message = hit.messageID {
+                        store.revealMessage(message)
+                    } else if hit.kind == "message" {
+                        store.findQuery = query
+                        store.findBarOpen = true
+                    } else if hit.kind == "artifact", let name = hit.artifactName {
                         await store.openArtifactReader(name: name)
                     } else if hit.kind == "memory" {
                         store.openProjectSettings(tab: .memory)
@@ -74,7 +80,7 @@ public struct CommandPaletteView: View {
             }),
             ("turn", "arrow.triangle.2.circlepath", "翻篇（清理上下文并保留历史与记忆）", nil, {
                 store.commandPaletteOpen = false
-                Task { await store.turnPage() }
+                store.requestTurnPage()
             }),
             ("projset", "slider.horizontal.3", "打开 / 关闭项目设置", "⌘I", {
                 store.commandPaletteOpen = false
@@ -123,7 +129,7 @@ public struct CommandPaletteView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(Radix.textPlaceholder.color)
+                            .foregroundStyle(Radix.textSecondary.color)
                     }
                     .buttonStyle(.plain)
                 }
@@ -209,6 +215,7 @@ public struct CommandPaletteView: View {
         .onChange(of: query) { _, newValue in
             selectedIndex = 0
             searchTask?.cancel()
+            hits = []
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 hits = []
@@ -217,7 +224,9 @@ public struct CommandPaletteView: View {
             searchTask = Task {
                 try? await Task.sleep(for: .milliseconds(90))
                 guard !Task.isCancelled else { return }
-                hits = await store.searchWorkspace(trimmed)
+                let results = await store.searchWorkspace(trimmed)
+                guard !Task.isCancelled else { return }
+                hits = results
             }
         }
     }
@@ -304,7 +313,7 @@ public struct CommandPaletteView: View {
                 )
             Text(label)
                 .font(.system(size: 11))
-                .foregroundStyle(Radix.textPlaceholder.color)
+                .foregroundStyle(Radix.textSecondary.color)
         }
     }
 

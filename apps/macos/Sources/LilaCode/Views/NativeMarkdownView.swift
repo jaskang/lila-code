@@ -266,10 +266,15 @@ public final class AutoSizingMarkdownTextView: NSTextView {
         if abs(cachedWidth - quantized) < 0.5 {
             return CGSize(width: quantized, height: cachedHeight)
         }
-        guard let tc = textContainer, let lm = textLayoutManager else {
-            return CGSize(width: quantized, height: 22)
-        }
-        tc.containerSize = CGSize(width: quantized, height: .greatestFiniteMagnitude)
+        // Measure independently of the live NSTextView. During resize its text container
+        // still reflects the previous frame until AppKit commits the new layout.
+        let storage = NSTextContentStorage()
+        let lm = NSTextLayoutManager()
+        storage.addTextLayoutManager(lm)
+        let container = NSTextContainer(size: CGSize(width: quantized, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        lm.textContainer = container
+        storage.textStorage?.setAttributedString(attributedString())
         lm.ensureLayout(for: lm.documentRange)
         var maxY: CGFloat = 0
         lm.enumerateTextLayoutFragments(from: lm.documentRange.location, options: [.ensuresLayout]) { frag in

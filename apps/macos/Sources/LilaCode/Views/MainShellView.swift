@@ -66,24 +66,25 @@ public struct MainShellView: View {
             GeometryReader { geo in
                 let totalWidth = max(600, geo.size.width)
                 let gutter: CGFloat = 8
-                let sidebarSpace: CGFloat = store.sidebarOpen ? store.sidebarWidth + gutter : gutter
+                let sidebarLimit = store.rightPane == nil ? 360 : min(360, totalWidth - 340 - 300 - 3 * gutter)
+                let sidebarWidth = min(store.sidebarWidth, max(190, sidebarLimit))
+                let sidebarSpace: CGFloat = store.sidebarOpen ? sidebarWidth + gutter : gutter
                 let maxRightWidth = max(300, min(720, totalWidth - sidebarSpace - 340 - gutter * 2))
                 let effectiveRightWidth = min(max(300, store.rightPaneWidth), maxRightWidth)
 
                 HStack(spacing: 0) {
                     if store.sidebarOpen {
                         SidebarView()
-                            .frame(width: store.sidebarWidth)
+                            .frame(width: sidebarWidth)
                             .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
 
                         PaneResizeHandle(
                             onDragStart: {
                                 store.beginPaneResize()
-                                sidebarDragOrigin = store.sidebarWidth
+                                sidebarDragOrigin = sidebarWidth
                             },
                             onDragChanged: { delta in
-                                let maxSidebar = min(360, max(200, totalWidth - (store.rightPane != nil ? effectiveRightWidth + gutter : 0) - 340 - gutter * 2))
-                                store.sidebarWidth = min(max(190, sidebarDragOrigin + delta), maxSidebar)
+                                store.sidebarWidth = min(max(190, sidebarDragOrigin + delta), sidebarLimit)
                             },
                             onDragEnd: { store.endPaneResize() },
                             onDoubleTapReset: {
@@ -183,6 +184,9 @@ public struct MainShellView: View {
         .sheet(isPresented: $bindableStore.wideDocSheetOpen) {
             WideMarkdownSheet().environment(store)
         }
+        .sheet(isPresented: $bindableStore.turnPageOpen) {
+            TurnPageSheet().environment(store)
+        }
         .sheet(isPresented: $bindableStore.newProjectSheetOpen) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("新建空白项目")
@@ -261,5 +265,37 @@ public struct MainShellView: View {
         } message: { proj in
             Text("将清除「\(proj.name)」的群聊与文档记录，磁盘上的代码目录与 .lila/ 文件会保留。")
         }
+    }
+}
+
+
+private struct TurnPageSheet: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        @Bindable var edits = store.edits
+        let hasNote = !edits.pageNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: 12) {
+            Text("翻篇").font(.headline)
+            Text("开始新的上下文，保留聊天历史和原有记忆。可将关键决策追加到项目记忆。")
+                .foregroundStyle(Radix.textSecondary.color)
+            TextField("记忆摘要（可选）", text: $edits.pageNote, axis: .vertical)
+                .lineLimit(3...6)
+                .textFieldStyle(.roundedBorder)
+            if let error = edits.error { Text(error).foregroundStyle(Radix.red11.color) }
+            if edits.editingMemory && hasNote {
+                Text("请先保存或取消正在编辑的项目记忆。").foregroundStyle(Radix.amber11.color)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { store.turnPageOpen = false }.keyboardShortcut(.cancelAction)
+                Button(hasNote ? "保存并翻篇" : "仅翻篇") { Task { await store.turnPage() } }
+                    .disabled(store.isBusy || store.sending || (edits.editingMemory && hasNote))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .disabled(edits.turningPage)
+        .interactiveDismissDisabled(edits.turningPage)
+        .padding(20).frame(width: 420)
     }
 }

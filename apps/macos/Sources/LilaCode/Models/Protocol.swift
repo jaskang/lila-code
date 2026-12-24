@@ -39,11 +39,13 @@ public struct HealthResponse: Codable, Sendable {
     public let version: String
     public let latestSeq: Int64
     public let activeWorkers: Int
+    public let singleUseApproval: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, version
         case latestSeq = "latest_seq"
         case activeWorkers = "active_workers"
+        case singleUseApproval = "single_use_approval"
     }
 }
 
@@ -121,6 +123,12 @@ public struct UserMessageMeta: Codable, Sendable, Equatable {
     public let quote: MessageQuote?
     public let references: [String]?
     public let attachments: [String]?
+    public var attachmentNames: [String]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case quote, references, attachments
+        case attachmentNames = "attachment_names"
+    }
 }
 
 public struct TranscriptEntry: Codable, Sendable, Identifiable, Equatable {
@@ -334,6 +342,7 @@ public struct LocalAgentModel: Codable, Sendable, Identifiable, Equatable {
 
 public struct LocalAgentStatus: Codable, Sendable, Identifiable, Equatable {
     public var id: String { runtime.rawValue }
+    var readiness: String { available ? "已就绪" : installed ? "待登录" : "未安装" }
     public let runtime: RuntimeKind
     public let displayName: String
     public let binaryPath: String
@@ -400,7 +409,8 @@ public struct RepoFileEntry: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct WorkspaceSearchHit: Codable, Sendable, Identifiable, Equatable {
-    public var id: String { "\(kind):\(roomID):\(title):\(snippet.prefix(24))" }
+    public var id: String { "\(kind):\(roomID):\(messageID ?? artifactName ?? title)" }
+    public let messageID: String?
     public let kind: String
     public let roomID: String
     public let projectID: String
@@ -411,6 +421,7 @@ public struct WorkspaceSearchHit: Codable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case kind, title, snippet
+        case messageID = "message_id"
         case roomID = "room_id"
         case projectID = "project_id"
         case projectName = "project_name"
@@ -454,6 +465,7 @@ public struct AssistantBlock: Sendable, Identifiable, Equatable {
     public var steps: [ToolStep]
     public var markdown: String
     public var hasError: Bool
+    public var entryIDs: [String] = []
 }
 
 public enum ConversationGrouper {
@@ -478,7 +490,7 @@ public enum ConversationGrouper {
             if e.entryKind == "turn_page" {
                 flush()
                 let label = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                blocks.append(.turnPage(id: e.id, label: label.isEmpty ? "翻篇 · 已存入记忆" : label))
+                blocks.append(.turnPage(id: e.id, label: label.isEmpty ? "翻篇 · 保留原有记忆" : label))
                 continue
             }
 
@@ -500,6 +512,7 @@ public enum ConversationGrouper {
                 )
             }
 
+            current?.entryIDs.append(e.id)
             if e.isTool {
                 let key = (e.toolCallID?.isEmpty == false ? e.toolCallID! : e.text)
                 let status: ToolStep.StepStatus = switch (e.toolStatus ?? "").lowercased() {

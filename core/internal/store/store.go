@@ -682,6 +682,8 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 			_ = json.Unmarshal([]byte(raw), &p)
 			label := strings.TrimSpace(p.Summary)
 			if label == "" {
+				label = "翻篇 · 保留原有记忆"
+			} else {
 				label = "翻篇 · 已存入记忆"
 			}
 			clear(lastMsgIdxByWorker)

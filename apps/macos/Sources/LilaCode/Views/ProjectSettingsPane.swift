@@ -6,17 +6,11 @@ public struct ProjectSettingsPane: View {
     @Environment(AppStore.self) private var store
     @Namespace private var tabNamespace
 
-    @State private var editingMemory = false
-    @State private var memoryDraft = ""
-    @State private var editingRules = false
-    @State private var rulesDraft = ""
-    @State private var asanaDraft = ""
-
     private static let defaultMemory = """
     # 项目记忆
 
     - 在此记录本项目的重要架构决策、接口约定与关键背景。
-    - 点击输入框「翻篇」后，成员会自动重新加载此文件。
+    - 翻篇时可追加摘要，成员将在新上下文中重新加载此文件。
     """
 
     private static let defaultRules = """
@@ -109,18 +103,11 @@ public struct ProjectSettingsPane: View {
             .scrollBounceBehavior(.always, axes: .vertical)
             .clipped()
         }
-        .onAppear {
-            asanaDraft = store.activeProject?.asanaProject ?? ""
-        }
-        .onChange(of: store.selectedProjectID) { _, _ in
-            asanaDraft = store.activeProject?.asanaProject ?? ""
-            editingMemory = false
-            editingRules = false
-        }
     }
 
     @ViewBuilder
     private var memoryTabContent: some View {
+        @Bindable var session = store.edits
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("方案与文档 (.md)")
@@ -177,11 +164,14 @@ public struct ProjectSettingsPane: View {
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(Radix.textSecondary.color)
                 Spacer()
-                if !editingMemory {
+                if !session.editingMemory {
                     Button("编辑") {
-                        let cur = store.projectMemory?.content ?? ""
-                        memoryDraft = cur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultMemory : cur
-                        editingMemory = true
+                        guard let cur = store.projectMemory?.content else {
+                            store.showToast("文件未加载，请稍后重试")
+                            return
+                        }
+                        session.memoryDraft = cur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultMemory : cur
+                        session.editingMemory = true
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
@@ -189,8 +179,8 @@ public struct ProjectSettingsPane: View {
                 }
             }
 
-            if editingMemory {
-                TextEditor(text: $memoryDraft)
+            if session.editingMemory {
+                TextEditor(text: $session.memoryDraft)
                     .font(.system(size: 12.5, design: .monospaced))
                     .frame(minHeight: 180)
                     .padding(6)
@@ -201,22 +191,21 @@ public struct ProjectSettingsPane: View {
                     )
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("取消") { editingMemory = false }
+                    Button("取消") { session.editingMemory = false }
                         .buttonStyle(SecondaryActionButtonStyle(compact: true))
                     Button("保存") {
                         AppleHaptics.commit()
-                        Task {
-                            await store.saveMemory(memoryDraft)
-                            editingMemory = false
-                        }
+                        guard let projectID = store.selectedProjectID else { return }
+                        Task { await store.saveProjectFile(memory: true, projectID: projectID, session: session) }
                     }
                     .buttonStyle(PrimaryActionButtonStyle(compact: true))
                 }
+                .disabled(session.savingMemory || session.savingRules)
             } else {
                 Text(
                     (store.projectMemory?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                     ? store.projectMemory!.content
-                    : "尚未写入项目记忆。点击右上角「编辑」或在对话中点击「翻篇」沉淀关键决策。"
+                    : "尚未写入项目记忆。点击「编辑」记录决策，或在翻篇时填写摘要。"
                 )
                 .font(.system(size: 12.5))
                 .lineSpacing(4)
@@ -235,17 +224,21 @@ public struct ProjectSettingsPane: View {
 
     @ViewBuilder
     private var rulesTabContent: some View {
+        @Bindable var session = store.edits
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(".lila/rules.md")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(Radix.textSecondary.color)
                 Spacer()
-                if !editingRules {
+                if !session.editingRules {
                     Button("编辑") {
-                        let cur = store.projectRules?.content ?? ""
-                        rulesDraft = cur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultRules : cur
-                        editingRules = true
+                        guard let cur = store.projectRules?.content else {
+                            store.showToast("文件未加载，请稍后重试")
+                            return
+                        }
+                        session.rulesDraft = cur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultRules : cur
+                        session.editingRules = true
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
@@ -257,8 +250,8 @@ public struct ProjectSettingsPane: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Radix.textSecondary.color)
 
-            if editingRules {
-                TextEditor(text: $rulesDraft)
+            if session.editingRules {
+                TextEditor(text: $session.rulesDraft)
                     .font(.system(size: 12.5, design: .monospaced))
                     .frame(minHeight: 200)
                     .padding(6)
@@ -269,17 +262,16 @@ public struct ProjectSettingsPane: View {
                     )
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("取消") { editingRules = false }
+                    Button("取消") { session.editingRules = false }
                         .buttonStyle(SecondaryActionButtonStyle(compact: true))
                     Button("保存") {
                         AppleHaptics.commit()
-                        Task {
-                            await store.saveRules(rulesDraft)
-                            editingRules = false
-                        }
+                        guard let projectID = store.selectedProjectID else { return }
+                        Task { await store.saveProjectFile(memory: false, projectID: projectID, session: session) }
                     }
                     .buttonStyle(PrimaryActionButtonStyle(compact: true))
                 }
+                .disabled(session.savingMemory || session.savingRules)
             } else {
                 Text(
                     (store.projectRules?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
@@ -304,6 +296,8 @@ public struct ProjectSettingsPane: View {
     @ViewBuilder
     private var generalTabContent: some View {
         if let proj = store.activeProject {
+            let asanaDraft = Binding(get: { store.edits.asanaDraft ?? proj.asanaProject ?? "" },
+                                     set: { store.edits.asanaDraft = $0 })
             VStack(alignment: .leading, spacing: 8) {
                 Text("本地目录")
                     .font(.system(size: 12, weight: .medium))
@@ -340,14 +334,14 @@ public struct ProjectSettingsPane: View {
                 Text("关联 Asana 项目")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Radix.textSecondary.color)
-                TextField("例如：Lila Code Roadmap 或留空", text: $asanaDraft)
+                TextField("例如：Lila Code Roadmap 或留空", text: asanaDraft)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 HStack {
                     Spacer()
                     Button("保存关联") {
                         AppleHaptics.commit()
-                        Task { await store.saveProjectAsana(asanaDraft) }
+                        Task { await store.saveProjectAsana(asanaDraft.wrappedValue) }
                     }
                     .buttonStyle(PrimaryActionButtonStyle(compact: true))
                 }

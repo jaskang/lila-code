@@ -5,11 +5,12 @@ import SwiftUI
 /// - Embedded quote strip
 /// - Native multi-line input (Enter sends, Shift+Enter newline, @ triggers keyboard-navigable member/doc picker)
 /// - Restrained native macOS focus halo + gentle elevation shadow
-/// - Clean footer: ONLY @, 翻篇, and right-aligned Send ↔ Stop SF Symbol button
+/// - Attachment and mention controls with distinct send and stop actions.
 public struct RichComposerView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
+    @State private var menuHeight: CGFloat = 225
     @State private var mentionOpen = false
     @State private var mentionIndex = 0
     @State private var hitRegions = MentionHitRegions()
@@ -17,7 +18,9 @@ public struct RichComposerView: View {
     public init() {}
 
     private var canSend: Bool {
-        store.connected && !store.sending && !store.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        store.connected && !store.sending && !store.edits.turningPage &&
+            !(store.legacyCore && (store.isBusy || !store.draft.files.isEmpty)) && store.steeringConflict == nil &&
+            (!store.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.draft.files.isEmpty)
     }
 
     private struct MentionItem: Identifiable {
@@ -56,18 +59,17 @@ public struct RichComposerView: View {
             }
         }
 
-        for art in store.artifacts.prefix(6) {
-            if q.isEmpty || art.name.lowercased().contains(q) {
-                out.append(MentionItem(
-                    id: "a-\(art.id)",
-                    insertText: art.name,
-                    displayTitle: art.name,
-                    subtitle: "v\(art.latestVersion)",
-                    avatarName: nil,
-                    avatarColor: nil,
-                    isArtifact: true
-                ))
-            }
+        let matches = store.artifacts.lazy.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+        for art in matches.prefix(6) {
+            out.append(MentionItem(
+                id: "a-\(art.id)",
+                insertText: art.name,
+                displayTitle: art.name,
+                subtitle: "v\(art.latestVersion)",
+                avatarName: nil,
+                avatarColor: nil,
+                isArtifact: true
+            ))
         }
         return out
     }
@@ -93,19 +95,46 @@ public struct RichComposerView: View {
         let clampedMentionIndex = items.isEmpty ? 0 : min(max(mentionIndex, 0), items.count - 1)
 
         VStack(alignment: .leading, spacing: 8) {
+            if store.hasFailedDraft {
+                Button("切换到保留的草稿") { store.swapFailedDraft() }
+                    .buttonStyle(.link).font(.callout)
+            }
+            if !store.draft.files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(store.draft.files, id: \.self) { file in
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc")
+                                Text(file.lastPathComponent)
+                                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 145)
+                                Button("移除附件", systemImage: "xmark") {
+                                    store.draft.files.removeAll { $0 == file }
+                                }.labelStyle(.iconOnly).buttonStyle(.plain)
+                            }
+                            .font(.system(size: 12)).padding(7)
+                            .background(Radix.uiElement.color, in: RoundedRectangle(cornerRadius: 7))
+                            .help(file.path)
+                        }
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+            }
             // Embedded reply quote strip
             if let quote = store.draftQuote {
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Radix.textSecondary.color)
-                        .frame(width: 2, height: 14)
-                    Text(quote.author)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Radix.textPrimary.color)
-                    Text(quote.excerpt)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Radix.textSecondary.color)
-                        .lineLimit(1)
+                        .frame(width: 2, height: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(quote.author)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Radix.textPrimary.color)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(quote.author)
+                        Text(quote.excerpt)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Radix.textSecondary.color)
+                            .lineLimit(1).help(quote.excerpt)
+                    }
                     Spacer()
                     Button {
                         withAnimation(AppleMotion.micro) { store.draftQuote = nil }
@@ -170,9 +199,12 @@ public struct RichComposerView: View {
                     applyMention(items[clampedMentionIndex])
                     return .handled
                 }
+                if let conflict = store.steeringConflict {
+                    store.showToast(conflict)
+                    return .handled
+                }
                 if canSend {
-                    AppleHaptics.commit()
-                    Task { await store.sendDraft(steer: store.isBusy) }
+                    send()
                     return .handled
                 }
                 return .ignored
@@ -185,8 +217,22 @@ public struct RichComposerView: View {
                 return .ignored
             }
 
-            // Minimal footer: @, 翻篇, Send ↔ Stop
+            if let running = store.runningMemberName, !store.sending {
+                Text(store.steeringConflict ?? "回车补充给 \(running)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.steeringConflict == nil ? Radix.textSecondary.color : Radix.amber11.color)
+            }
             HStack(spacing: 4) {
+                Button {
+                    store.pickAttachments()
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 13)).frame(width: 26, height: 26)
+                        .foregroundStyle(Radix.textSecondary.color)
+                }
+                .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+                .disabled(store.legacyCore)
+                .help("添加附件（每个最多 15 MB）")
                 Button {
                     mentionIndex = 0
                     mentionOpen.toggle()
@@ -203,7 +249,7 @@ public struct RichComposerView: View {
 
                 Button {
                     AppleHaptics.commit()
-                    Task { await store.turnPage() }
+                    store.requestTurnPage()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.2.circlepath")
@@ -217,8 +263,8 @@ public struct RichComposerView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
-                .disabled(store.isBusy || !store.connected)
-                .opacity(store.isBusy || !store.connected ? 0.45 : 1)
+                .disabled(store.legacyCore || store.isBusy || !store.connected)
+                .opacity(store.legacyCore || store.isBusy || !store.connected ? 0.45 : 1)
                 .help("清理底层上下文并保留聊天历史与 .lila/memory.md")
 
                 Color.clear
@@ -227,29 +273,34 @@ public struct RichComposerView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { focused = true }
 
-                Button {
-                    AppleHaptics.commit()
-                    if store.isBusy {
-                        Task { await store.stopActiveChat() }
-                    } else {
-                        Task { await store.sendDraft(steer: false) }
+                if store.isBusy && !store.sending {
+                    Button {
+                        AppleHaptics.commit()
+                        let room = store.activeRoomID
+                        Task { if room == store.activeRoomID { await store.stopActiveChat() } }
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10))
+                            .frame(width: 29, height: 29)
+                            .background(Radix.uiElement.color, in: Circle())
                     }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(store.isBusy || canSend ? Radix.textPrimary.color : Radix.uiElement.color)
-                        Image(systemName: store.isBusy ? "stop.fill" : "arrow.up")
-                            .font(.system(size: store.isBusy ? 9.5 : 12.5, weight: .semibold))
-                            .foregroundStyle(store.isBusy || canSend ? Radix.paneBackground.color : Radix.textPlaceholder.color)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .frame(width: 29, height: 29)
+                    .buttonStyle(SubtlePressStyle())
+                    .help("停止当前生成")
                 }
-                .buttonStyle(SubtlePressStyle())
-                .disabled(!store.isBusy && !canSend)
-                .animation(AppleMotion.micro, value: canSend)
-                .animation(AppleMotion.micro, value: store.isBusy)
-                .help(store.isBusy ? "停止当前生成" : "发送 (Enter)")
+                if store.sending {
+                    ProgressView().controlSize(.small).frame(width: 29, height: 29)
+                } else if !store.isBusy || !store.draftText.isEmpty || !store.draft.files.isEmpty {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(canSend ? Radix.paneBackground.color : Radix.textSecondary.color)
+                            .frame(width: 29, height: 29)
+                            .background(canSend ? Radix.textPrimary.color : Radix.uiElement.color, in: Circle())
+                    }
+                    .buttonStyle(SubtlePressStyle())
+                    .disabled(!canSend)
+                    .help(store.steeringConflict ?? (store.isBusy ? "补充给当前成员 (Enter)" : "发送 (Enter)"))
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -282,11 +333,15 @@ public struct RichComposerView: View {
                     ComposerHitRegionAnchor(box: hitRegions, isPopup: false)
                 )
         }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            min(225, max(64, proxy.frame(in: .named("chat-body")).minY - 60))
+        } action: { menuHeight = $0 }
         .overlay(alignment: .topLeading) {
             // @ Mention / File suggestion floats strictly ABOVE composer without affecting layout height
             if mentionOpen && !items.isEmpty {
                 MentionSuggestionCard(
                     items: items,
+                    maxHeight: menuHeight,
                     selectedIndex: clampedMentionIndex,
                     onHoverSelect: { mentionIndex = $0 },
                     onPick: { applyMention($0) },
@@ -300,7 +355,7 @@ public struct RichComposerView: View {
                         mentionOpen = false
                     }
                 )
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 8)
                 .frame(height: 0, alignment: .bottom)
                 .animation(nil, value: focused)
@@ -315,9 +370,21 @@ public struct RichComposerView: View {
         .padding(.top, 4)
     }
 
+    private func send() {
+        guard canSend else { return }
+        AppleHaptics.commit()
+        let room = store.activeRoomID
+        let steer = store.isBusy
+        Task {
+            guard room == store.activeRoomID else { return }
+            await store.sendDraft(steer: steer)
+        }
+    }
+
     private struct MentionSuggestionCard: View {
         @Environment(\.colorScheme) private var colorScheme
         let items: [MentionItem]
+        let maxHeight: CGFloat
         let selectedIndex: Int
         let onHoverSelect: (Int) -> Void
         let onPick: (MentionItem) -> Void
@@ -333,7 +400,7 @@ public struct RichComposerView: View {
                     Spacer()
                     Text("↑↓ · ↵")
                         .font(.system(size: 10, design: .rounded))
-                        .foregroundStyle(Radix.textPlaceholder.color)
+                        .foregroundStyle(Radix.textSecondary.color)
                         .padding(.trailing, 4)
                     Button { onDismiss() } label: {
                         Image(systemName: "xmark")
@@ -346,47 +413,58 @@ public struct RichComposerView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
 
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    let isSelected = idx == selectedIndex
-                    if idx > 0 && item.isArtifact && !items[idx - 1].isArtifact {
-                        Divider().padding(.vertical, 3)
-                    }
-                    Button { onPick(item) } label: {
-                        HStack(spacing: 8) {
-                            if let avatarName = item.avatarName {
-                                MemberAvatar(name: avatarName, colorHint: item.avatarColor, size: 20)
-                            } else {
-                                Image(systemName: "doc.text")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(isSelected ? Radix.textPrimary.color : Radix.textSecondary.color)
-                                    .frame(width: 20)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                let isSelected = idx == selectedIndex
+                                if idx > 0 && item.isArtifact && !items[idx - 1].isArtifact {
+                                    Divider().padding(.vertical, 3)
+                                }
+                                Button { onPick(item) } label: {
+                                    HStack(spacing: 8) {
+                                        if let avatarName = item.avatarName {
+                                            MemberAvatar(name: avatarName, colorHint: item.avatarColor, size: 20)
+                                        } else {
+                                            Image(systemName: "doc.text")
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(isSelected ? Radix.textPrimary.color : Radix.textSecondary.color)
+                                                .frame(width: 20)
+                                        }
+                                        Text(item.displayTitle)
+                                            .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                                            .foregroundStyle(Radix.textPrimary.color)
+                                            .lineLimit(1).truncationMode(.middle).help(item.displayTitle)
+                                        Spacer()
+                                        Text(item.subtitle)
+                                            .font(.system(size: 11.5, design: item.isArtifact ? .monospaced : .default))
+                                            .monospacedDigit().fixedSize()
+                                            .foregroundStyle(Radix.textSecondary.color)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(isSelected ? Radix.uiHover.color : .clear)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                                .id(item.id)
+                                .onHover { inside in
+                                    if inside { onHoverSelect(idx) }
+                                }
                             }
-                            Text(item.displayTitle)
-                                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                .foregroundStyle(Radix.textPrimary.color)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(item.subtitle)
-                                .font(.system(size: 11.5, design: item.isArtifact ? .monospaced : .default))
-                                .monospacedDigit()
-                                .foregroundStyle(Radix.textSecondary.color)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(isSelected ? Radix.uiHover.color : .clear)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 7))
                     }
-                    .buttonStyle(.plain)
-                    .onHover { inside in
-                        if inside { onHoverSelect(idx) }
+                    .frame(height: min(maxHeight, CGFloat(items.count * 33 + (items.contains { $0.isArtifact } ? 9 : 0))))
+                    .onChange(of: selectedIndex) { _, index in
+                        if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
                     }
                 }
             }
             .padding(6)
-            .frame(width: 284)
+            .frame(maxWidth: 284)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Radix.popoverSurface.color)

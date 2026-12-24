@@ -318,7 +318,10 @@ func (s *Server) handleStopChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTurnPage(w http.ResponseWriter, r *http.Request) {
 	var req protocol.TurnPageRequest
-	_ = decodeBody(r, &req)
+	if err := decodeBody(r, &req); err != nil && r.ContentLength != 0 {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.svc.TurnPage(r.PathValue("id"), req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

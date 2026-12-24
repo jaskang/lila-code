@@ -73,8 +73,7 @@ public struct SidebarView: View {
                     SidebarRoomRow(
                         project: lila,
                         isSelected: store.selectedProjectID == lila.id,
-                        subtitle: "跨项目汇总与主动提醒",
-                        isRunning: store.relays[lila.chatID] != nil,
+                        subtitle: store.relays[lila.chatID].map { "\($0.memberName) 运行中" } ?? "跨项目汇总与主动提醒",
                         pendingCount: store.gates.filter { $0.roomID == lila.chatID && $0.status == .pending }.count
                     ) {
                         Task { await store.selectProject(lila.id) }
@@ -116,8 +115,8 @@ public struct SidebarView: View {
                             SidebarRoomRow(
                                 project: proj,
                                 isSelected: store.selectedProjectID == proj.id,
-                                subtitle: relay.map { "\($0.memberName) 运行中…" } ?? (proj.branch ?? "项目群聊"),
-                                isRunning: relay != nil,
+                                subtitle: relay.map { "\($0.memberName) 运行中" }
+                                    ?? (store.activity[proj.chatID] == .failed ? "上次执行失败" : ""),
                                 pendingCount: pending
                             ) {
                                 Task { await store.selectProject(proj.id) }
@@ -249,7 +248,6 @@ private struct SidebarRoomRow: View {
     let project: Project
     let isSelected: Bool
     let subtitle: String
-    let isRunning: Bool
     let pendingCount: Int
     let action: () -> Void
 
@@ -282,13 +280,10 @@ private struct SidebarRoomRow: View {
                         .foregroundStyle(isSelected ? Radix.textPrimary.color : Radix.textSecondary.color)
                         .lineLimit(1)
 
-                    if isRunning {
-                        ShimmerText(subtitle, font: .system(size: 11.5))
-                            .lineLimit(1)
-                    } else {
-                        Text(subtitle)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Radix.textPlaceholder.color)
+                    if pendingCount > 0 || !subtitle.isEmpty {
+                        Text(pendingCount > 0 ? "等待确认" : subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(pendingCount > 0 || subtitle == "上次执行失败" ? Radix.amber11.color : Radix.textSecondary.color)
                             .lineLimit(1)
                     }
                 }
@@ -303,10 +298,6 @@ private struct SidebarRoomRow: View {
                         .frame(height: 17)
                         .background(Capsule().fill(Radix.textPrimary.color))
                         .contentTransition(.numericText())
-                } else if isRunning {
-                    Circle()
-                        .fill(Radix.blue9.color)
-                        .frame(width: 7, height: 7)
                 }
             }
             .padding(.horizontal, 8)
@@ -320,6 +311,7 @@ private struct SidebarRoomRow: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(SidebarRowButtonStyle(selected: isSelected))
+        .help([project.name, project.branch, project.overview ? nil : project.rootPath].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 

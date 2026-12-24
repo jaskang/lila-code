@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public struct CoreClientError: LocalizedError, Sendable {
     public let message: String
@@ -176,11 +177,27 @@ public final class CoreClient: Sendable {
         try await request("v1/rooms/\(roomID)/transcript")
     }
 
+    @concurrent
+    func uploadAttachment(roomID: String, file: URL) async throws -> String {
+        struct Body: Encodable { let name: String; let mime: String; let data_base64: String }
+        struct Response: Decodable { let id: String }
+        let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentTypeKey])
+        guard info.isRegularFile == true, let size = info.fileSize, (1...15 * 1024 * 1024).contains(size) else {
+            throw CoreClientError(message: "\(file.lastPathComponent) 为空或超过 15 MB")
+        }
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        let body = Body(name: file.lastPathComponent, mime: info.contentType?.preferredMIMEType ?? "application/octet-stream",
+                        data_base64: data.base64EncodedString())
+        let response: Response = try await request("v1/rooms/\(roomID)/attachments", method: "POST", body: body)
+        return response.id
+    }
+
     public func sendChat(
         roomID: String,
         text: String,
         memberID: String? = nil,
         references: [String] = [],
+        attachments: [String] = [],
         quote: MessageQuote? = nil,
         steer: Bool = false
     ) async throws {
@@ -188,6 +205,7 @@ public final class CoreClient: Sendable {
             let text: String
             let member_id: String?
             let references: [String]
+            let attachments: [String]
             let quote: MessageQuote?
             let steer: Bool
         }
@@ -195,7 +213,7 @@ public final class CoreClient: Sendable {
         let _: Resp = try await request(
             "v1/rooms/\(roomID)/chat",
             method: "POST",
-            body: Body(text: text, member_id: memberID, references: references, quote: quote, steer: steer)
+            body: Body(text: text, member_id: memberID, references: references, attachments: attachments, quote: quote, steer: steer)
         )
     }
 
@@ -219,14 +237,12 @@ public final class CoreClient: Sendable {
     }
 
     public func artifactVersions(roomID: String, name: String) async throws -> [ArtifactVersionSummary] {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        return try await request("v1/rooms/\(roomID)/artifacts/\(enc)/versions")
+        return try await request("v1/rooms/\(roomID)/artifacts/\(name)/versions")
     }
 
     public func readArtifact(roomID: String, name: String, version: Int64? = nil) async throws -> ArtifactVersion {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         let q = version.map { [URLQueryItem(name: "version", value: String($0))] } ?? []
-        return try await request("v1/rooms/\(roomID)/artifacts/\(enc)", queryItems: q)
+        return try await request("v1/rooms/\(roomID)/artifacts/\(name)", queryItems: q)
     }
 
     public func gates(roomID: String? = nil, pendingOnly: Bool = false) async throws -> [HumanGate] {

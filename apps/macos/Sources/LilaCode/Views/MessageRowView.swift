@@ -125,7 +125,7 @@ private struct UserBubbleRow: View {
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .trailing, spacing: 1) {
             VStack(alignment: .leading, spacing: 6) {
                 if let quote = entry.metadata?.quote {
                     HStack(spacing: 6) {
@@ -134,6 +134,7 @@ private struct UserBubbleRow: View {
                             .frame(width: 2)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(quote.author)
+                                .lineLimit(1).truncationMode(.middle).help(quote.author)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(Radix.textSecondary.color)
                             Text(quote.excerpt)
@@ -143,13 +144,24 @@ private struct UserBubbleRow: View {
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let id = quote.messageID { store.revealMessage(id) }
+                    }
+                    .help(quote.messageID == nil ? quote.excerpt : "定位原消息")
                 }
 
-                Text(entry.text)
-                    .font(.system(size: 14))
-                    .lineSpacing(4.5)
-                    .foregroundStyle(Radix.textPrimary.color)
-                    .textSelection(.enabled)
+                ForEach(Array((entry.metadata?.attachmentNames ?? []).enumerated()), id: \.offset) { _, name in
+                    Label(name, systemImage: "paperclip")
+                        .font(.callout).lineLimit(1).truncationMode(.middle).help(name)
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .font(.system(size: 14))
+                        .lineSpacing(4.5)
+                        .foregroundStyle(Radix.textPrimary.color)
+                        .textSelection(.enabled)
+                }
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
@@ -166,14 +178,15 @@ private struct UserBubbleRow: View {
             }
             .frame(maxWidth: 560, alignment: .trailing)
 
-            // Icon-only actions strictly below message content (quietly hidden until hover)
+            // Keep a stable action row below the bubble, including during hover.
             HStack(spacing: 2) {
                 ActionIconButton(
                     systemName: copied ? "checkmark" : "doc.on.doc",
                     help: "复制消息"
                 ) {
                     AppleHaptics.commit()
-                    store.copyToClipboard(entry.text)
+                    store.copyToClipboard(([entry.text] + (entry.metadata?.attachmentNames ?? []))
+                        .filter { !$0.isEmpty }.joined(separator: "\n"))
                     withAnimation(AppleMotion.micro) { copied = true }
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
@@ -189,12 +202,12 @@ private struct UserBubbleRow: View {
                         store.draftQuote = MessageQuote(
                             messageID: entry.id,
                             author: "你",
-                            excerpt: String(entry.text.prefix(160))
+                            excerpt: String((entry.text.isEmpty ? entry.metadata?.attachmentNames?.joined(separator: ", ") ?? "" : entry.text).prefix(160))
                         )
                     }
                 }
             }
-            .opacity(hovering || copied ? 1 : 0)
+            .opacity(hovering || copied ? 1 : 0.8)
             .animation(.easeOut(duration: 0.14), value: hovering)
             .animation(.easeOut(duration: 0.14), value: copied)
         }
@@ -217,12 +230,7 @@ private struct AssistantMessageRow: View {
     }
 
     private var mentionedArtifacts: [ArtifactSummary] {
-        let direct = store.artifacts.filter { block.markdown.contains($0.name) }
-        if !direct.isEmpty { return direct }
-        if isLast {
-            return store.artifacts.filter { $0.latestAuthor == block.author }
-        }
-        return []
+        store.artifacts.filter { block.markdown.contains($0.name) }
     }
 
     var body: some View {
@@ -284,7 +292,7 @@ private struct AssistantMessageRow: View {
 
                 // Compact inline .md document pills
                 if !mentionedArtifacts.isEmpty {
-                    HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 5) {
                         ForEach(mentionedArtifacts) { art in
                             Button {
                                 Task { await store.openArtifactReader(name: art.name, version: art.latestVersion) }
@@ -294,6 +302,7 @@ private struct AssistantMessageRow: View {
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(Radix.textSecondary.color)
                                     Text(art.name)
+                                        .lineLimit(1).truncationMode(.middle).help(art.name)
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(Radix.textPrimary.color)
                                     Text("v\(art.latestVersion)")
@@ -347,7 +356,7 @@ private struct AssistantMessageRow: View {
                         }
                     }
                     .padding(.leading, -5)
-                    .opacity(hovering || copied ? 1 : (isLast ? 0.45 : 0))
+                    .opacity(hovering || copied ? 1 : (isLast ? 1 : 0.85))
                     .animation(.easeOut(duration: 0.14), value: hovering)
                     .animation(.easeOut(duration: 0.14), value: copied)
                 }
@@ -467,7 +476,7 @@ public struct ExecutionTraceView: View {
                             if let detail = step.detail, !detail.isEmpty {
                                 Text(detail)
                                     .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(Radix.textPlaceholder.color)
+                                    .foregroundStyle(Radix.textSecondary.color)
                                     .lineLimit(1)
                                     .padding(.leading, 18)
                             }
@@ -517,12 +526,13 @@ public struct ConfirmationCardView: View {
             }
 
             if !gate.artifactRefs.isEmpty {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(gate.artifactRefs, id: \.self) { ref in
                         Button {
                             Task { await store.openArtifactReader(name: ref) }
                         } label: {
                             Label(ref, systemImage: "doc.text")
+                                .lineLimit(1).truncationMode(.middle).help(ref)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Radix.textPrimary.color)
                                 .padding(.horizontal, 8)
@@ -536,6 +546,11 @@ public struct ConfirmationCardView: View {
                         .buttonStyle(SubtlePressStyle())
                     }
                 }
+            }
+
+            if gate.kind == .permissionApproval && gate.options == ["拒绝"] {
+                Text("引擎没有提供单次授权选项，仅可拒绝。")
+                    .font(.callout).foregroundStyle(Radix.amber11.color)
             }
 
             if commentOpen {
@@ -570,7 +585,7 @@ public struct ConfirmationCardView: View {
                     }
                 }
                 .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                .disabled(submitting)
+                .disabled(submitting || (gate.kind == .permissionApproval && store.legacyCore))
 
                 Button(gate.kind == .permissionApproval ? "允许本次" : "确认执行") {
                     AppleHaptics.commit()
@@ -581,7 +596,7 @@ public struct ConfirmationCardView: View {
                     }
                 }
                 .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                .disabled(submitting)
+                .disabled(submitting || (gate.kind == .permissionApproval && (store.legacyCore || gate.options == ["拒绝"])))
             }
         }
         .padding(14)

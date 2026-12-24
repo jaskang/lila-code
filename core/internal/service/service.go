@@ -168,10 +168,11 @@ func (s *CoreService) Health() (protocol.HealthResponse, error) {
 	active := len(s.activeWorkers)
 	s.workerMu.Unlock()
 	return protocol.HealthResponse{
-		Status:        "ok",
-		Version:       "0.2.0",
-		LatestSeq:     seq,
-		ActiveWorkers: active,
+		Status:            "ok",
+		Version:           "0.2.1",
+		SingleUseApproval: true,
+		LatestSeq:         seq,
+		ActiveWorkers:     active,
 	}, nil
 }
 
@@ -322,13 +323,18 @@ func (s *CoreService) ReadProjectFile(projectID, relPath string) (protocol.Proje
 	}
 	abs := filepath.Join(proj.RootPath, relPath)
 	info, statErr := os.Stat(abs)
-	exists := statErr == nil && !info.IsDir()
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return protocol.ProjectFileResponse{}, statErr
+	}
+	exists := statErr == nil
 	content := ""
 	var updatedAt *time.Time
 	if exists {
-		if b, err := os.ReadFile(abs); err == nil {
-			content = string(b)
+		b, err := os.ReadFile(abs)
+		if err != nil {
+			return protocol.ProjectFileResponse{}, err
 		}
+		content = string(b)
 		t := info.ModTime().UTC()
 		updatedAt = &t
 	}
@@ -717,6 +723,9 @@ func (s *CoreService) ResolveGate(gateID string, req protocol.ResolveGateRequest
 }
 
 func (s *CoreService) UploadAttachment(roomID string, req protocol.UploadAttachmentRequest) (protocol.AttachmentRef, error) {
+	if project, err := s.store.GetProjectByRoom(roomID); err != nil || project == nil {
+		return protocol.AttachmentRef{}, errors.New("群聊不存在")
+	}
 	rawB64 := req.DataBase64
 	if _, after, ok := strings.Cut(rawB64, ","); ok {
 		rawB64 = after
@@ -778,14 +787,12 @@ func (s *CoreService) TurnPage(roomID string, req protocol.TurnPageRequest) erro
 	if s.isRoomRunning(roomID) {
 		return errors.New("当前有成员正在运行，请等待完成或停止后再翻篇")
 	}
-	s.closeRoomWorkers(roomID)
-	if err := s.store.ClearRoomWorkerSessions(roomID); err != nil {
-		return err
-	}
-
 	note := strings.TrimSpace(req.MemoryNote)
 	if note != "" {
-		mem, _ := s.ReadProjectFile(proj.ID, ".lila/memory.md")
+		mem, err := s.ReadProjectFile(proj.ID, ".lila/memory.md")
+		if err != nil {
+			return err
+		}
 		date := time.Now().UTC().Format("2006-01-02")
 		var next string
 		if strings.TrimSpace(mem.Content) == "" {
@@ -793,7 +800,13 @@ func (s *CoreService) TurnPage(roomID string, req protocol.TurnPageRequest) erro
 		} else {
 			next = strings.TrimRight(mem.Content, "\n") + fmt.Sprintf("\n- [%s] %s\n", date, note)
 		}
-		_, _ = s.WriteProjectFile(proj.ID, ".lila/memory.md", next)
+		if _, err := s.WriteProjectFile(proj.ID, ".lila/memory.md", next); err != nil {
+			return err
+		}
+	}
+	s.closeRoomWorkers(roomID)
+	if err := s.store.ClearRoomWorkerSessions(roomID); err != nil {
+		return err
 	}
 	_, err = s.emit(roomID, "turn_page", map[string]any{"room_id": roomID, "summary": note})
 	return err
@@ -858,14 +871,16 @@ func (s *CoreService) SearchWorkspace(query string) ([]protocol.WorkspaceSearchH
 				if snip, ok := makeSnippet(m.Text, q); ok {
 					out = append(out, protocol.WorkspaceSearchHit{
 						Kind: "message", RoomID: proj.ChatID, ProjectID: proj.ID,
-						ProjectName: proj.Name, Title: fmt.Sprintf("%s · %s", proj.Name, m.Author), Snippet: snip,
+						ProjectName: proj.Name, Title: m.Author, Snippet: snip, MessageID: m.ID,
 					})
-					break
+					if len(out) >= 36 {
+						break
+					}
 				}
 			}
 		}
 		if len(out) >= 36 {
-			break
+			return out[:36], nil
 		}
 	}
 	return out, nil
@@ -943,6 +958,13 @@ func (s *CoreService) SendChat(roomID string, req protocol.SendChatRequest) erro
 		return errors.New("请输入消息内容")
 	}
 
+	paths, names, err := s.attachmentPaths(roomID, req.Attachments)
+	if err != nil {
+		return err
+	}
+	// Provide the local CLI with paths to the selected copies. Keep absolute paths out of history.
+	meta := buildUserMeta(req.Quote, req.References, req.Attachments, names)
+	req.References = append(req.References, paths...)
 	members, err := s.store.ListMembers()
 	if err != nil || len(members) == 0 {
 		return errors.New("未找到成员配置")
@@ -957,13 +979,15 @@ func (s *CoreService) SendChat(roomID string, req protocol.SendChatRequest) erro
 		if !ok || r.progress.WorkerID == "" {
 			return errors.New("当前没有运行中的成员")
 		}
+		if (req.MemberID != "" || mentionedMember(members, text) != nil) && member.Name != r.progress.MemberName {
+			return fmt.Errorf("%s 正在运行，不能将给 %s 的消息作为补充发送", r.progress.MemberName, member.Name)
+		}
 		s.workerMu.Lock()
 		sess := s.activeWorkers[r.progress.WorkerID]
 		s.workerMu.Unlock()
 		if sess == nil {
 			return errors.New("当前会话不可用")
 		}
-		meta := buildUserMeta(req.Quote, req.References, req.Attachments)
 		_, _ = s.emit(roomID, "user_message", map[string]any{"text": text, "metadata": meta})
 		return sess.SendPrompt(context.Background(), formatTurnInput(text, req.References, req.Quote), true)
 	}
@@ -985,7 +1009,6 @@ func (s *CoreService) SendChat(roomID string, req protocol.SendChatRequest) erro
 	s.relayMu.Unlock()
 
 	_, _ = s.emit(roomID, "relay_changed", map[string]any{"room_id": roomID, "progress": prog})
-	meta := buildUserMeta(req.Quote, req.References, req.Attachments)
 	_, _ = s.emit(roomID, "user_message", map[string]any{"text": text, "metadata": meta})
 
 	go s.runTurn(ctx, *proj, member, rt, model, req)
@@ -1494,13 +1517,19 @@ func (s *CoreService) ExecuteMcpTool(req protocol.McpToolCallRequest) protocol.M
 
 // --- Helpers ---
 
-func pickMember(members []protocol.Member, memberID, text string) protocol.Member {
-	// 1) Explicit @Name mention in text takes priority
+func mentionedMember(members []protocol.Member, text string) *protocol.Member {
 	lower := strings.ToLower(text)
-	for _, m := range members {
-		if strings.Contains(lower, "@"+strings.ToLower(m.Name)) {
-			return m
+	for i := range members {
+		if strings.Contains(lower, "@"+strings.ToLower(members[i].Name)) {
+			return &members[i]
 		}
+	}
+	return nil
+}
+
+func pickMember(members []protocol.Member, memberID, text string) protocol.Member {
+	if m := mentionedMember(members, text); m != nil {
+		return *m
 	}
 	// 2) Explicit memberID
 	if memberID != "" {
@@ -1519,14 +1548,31 @@ func pickMember(members []protocol.Member, memberID, text string) protocol.Membe
 	return members[0]
 }
 
-func buildUserMeta(quote *protocol.MessageQuote, refs, atts []string) json.RawMessage {
+func (s *CoreService) attachmentPaths(roomID string, ids []string) (paths, names []string, err error) {
+	for _, id := range ids {
+		att, rel, err := s.store.GetAttachment(id)
+		if err != nil || att == nil || att.RoomID != roomID {
+			return nil, nil, errors.New("附件不可用或不属于当前项目")
+		}
+		path := filepath.Join(s.cfg.DataDir, rel)
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return nil, nil, errors.New("附件已不可用，请重新选择文件")
+		}
+		paths = append(paths, path)
+		names = append(names, att.Name)
+	}
+	return paths, names, nil
+}
+
+func buildUserMeta(quote *protocol.MessageQuote, refs, atts, names []string) json.RawMessage {
 	if quote == nil && len(refs) == 0 && len(atts) == 0 {
 		return nil
 	}
 	b, _ := json.Marshal(map[string]any{
-		"quote":       quote,
-		"references":  refs,
-		"attachments": atts,
+		"quote":            quote,
+		"references":       refs,
+		"attachments":      atts,
+		"attachment_names": names,
 	})
 	return b
 }

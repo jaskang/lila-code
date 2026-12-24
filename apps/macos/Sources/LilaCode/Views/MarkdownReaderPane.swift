@@ -62,6 +62,7 @@ public struct MarkdownReaderPane: View {
                 }
                 .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
                 .help("放大阅读")
+                .disabled(store.readerLoading || store.readerError != nil || content.isEmpty)
 
                 Button {
                     withAnimation(AppleMotion.panel) {
@@ -130,6 +131,7 @@ public struct MarkdownReaderPane: View {
                 }
                 .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
                 .help("复制文档")
+                .disabled(content.isEmpty)
 
                 Button {
                     store.openInPreferredIDE(path: store.readerWorkspaceFile?.absPath)
@@ -142,6 +144,7 @@ public struct MarkdownReaderPane: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+                .disabled(store.readerLoading || store.readerError != nil)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
@@ -151,9 +154,18 @@ public struct MarkdownReaderPane: View {
 
             // TextKit 2 Markdown body
             ScrollView(.vertical) {
-                if content.isEmpty {
+                if let error = store.readerError {
+                    VStack(spacing: 10) {
+                        Text("文档加载失败").font(.headline)
+                        Text(error).foregroundStyle(Radix.textSecondary.color)
+                        Button("重试") { Task { await store.retryDocument() } }
+                    }.padding().frame(maxWidth: .infinity, minHeight: 160)
+                } else if store.readerLoading {
                     ProgressView()
                         .controlSize(.small)
+                        .frame(maxWidth: .infinity, minHeight: 160)
+                } else if content.isEmpty {
+                    Text("文档为空").foregroundStyle(Radix.textSecondary.color)
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
                     NativeMarkdownView(

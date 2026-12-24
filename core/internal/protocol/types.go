@@ -50,10 +50,11 @@ const (
 )
 
 type HealthResponse struct {
-	Status        string `json:"status"`
-	Version       string `json:"version"`
-	LatestSeq     int64  `json:"latest_seq"`
-	ActiveWorkers int    `json:"active_workers"`
+	SingleUseApproval bool   `json:"single_use_approval"`
+	Status            string `json:"status"`
+	Version           string `json:"version"`
+	LatestSeq         int64  `json:"latest_seq"`
+	ActiveWorkers     int    `json:"active_workers"`
 }
 
 type Project struct {
@@ -290,6 +291,7 @@ type RepoFileEntry struct {
 }
 
 type WorkspaceSearchHit struct {
+	MessageID    string `json:"message_id,omitempty"`
 	Kind         string `json:"kind"` // "message" | "artifact" | "memory" | "rules"
 	RoomID       string `json:"room_id"`
 	ProjectID    string `json:"project_id"`

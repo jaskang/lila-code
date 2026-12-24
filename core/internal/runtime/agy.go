@@ -182,11 +182,9 @@ func (s *AgySession) readLoop(incoming <-chan IncomingMessage, access protocol.A
 			s.approvals[reqID] = pendingAcpApproval{rpcID: msg.ID, options: opts}
 			s.appMu.Unlock()
 
-			labels := make([]string, 0, len(opts))
-			for _, o := range opts {
-				labels = append(labels, o.Name)
-			}
-			if len(labels) == 0 {
+			// Expose only the scope the UI promises. Never offer an always-allow fallback.
+			labels := []string{"拒绝"}
+			if onceOption(opts, true) != "" {
 				labels = []string{"允许本次", "拒绝"}
 			}
 			s.events <- Event{
@@ -318,26 +316,22 @@ func extractAcpOptions(p map[string]any) []acpOption {
 	return out
 }
 
-func resolveAcpOutcome(opts []acpOption, decision ApprovalDecision) map[string]any {
-	if decision.Approved {
-		if decision.OptionID != "" {
-			for _, o := range opts {
-				if o.OptionID == decision.OptionID || strings.EqualFold(o.Name, decision.OptionID) {
-					return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}}
-				}
-			}
-		}
-		for _, o := range opts {
-			if strings.HasPrefix(o.Kind, "allow") {
-				return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}}
-			}
-		}
-		return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
+func onceOption(opts []acpOption, approved bool) string {
+	kind := "reject_once"
+	if approved {
+		kind = "allow_once"
 	}
 	for _, o := range opts {
-		if strings.HasPrefix(o.Kind, "reject") {
-			return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}}
+		if o.Kind == kind {
+			return o.OptionID
 		}
+	}
+	return ""
+}
+
+func resolveAcpOutcome(opts []acpOption, decision ApprovalDecision) map[string]any {
+	if id := onceOption(opts, decision.Approved); id != "" {
+		return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}
 	}
 	return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 }

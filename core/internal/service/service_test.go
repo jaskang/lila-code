@@ -173,3 +173,28 @@ func TestHTTPAuthAndQuotaParsing(t *testing.T) {
 		t.Fatalf("unexpected tool summary: lbl=%q det=%q", lbl, det)
 	}
 }
+
+func TestTurnPageDoesNotClaimOrLoseUnwrittenMemory(t *testing.T) {
+	svc, _ := newTestService(t)
+	p, err := svc.AddProject(protocol.NewProjectRequest{Name: "Turn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.TurnPage(p.ChatID, protocol.TurnPageRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	tr, _ := svc.ListTranscript(p.ChatID)
+	if len(tr) != 1 || strings.Contains(tr[0].Text, "已存入") {
+		t.Errorf("unexpected memory claim: %v", tr)
+	}
+	if err = os.MkdirAll(filepath.Join(p.RootPath, ".lila", "memory.md"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.TurnPage(p.ChatID, protocol.TurnPageRequest{MemoryNote: "new"}); err == nil {
+		t.Error("expected save failure")
+	}
+	tr, _ = svc.ListTranscript(p.ChatID)
+	if len(tr) != 1 {
+		t.Fatal("must not rotate on save failure")
+	}
+}

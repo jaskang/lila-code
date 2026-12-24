@@ -158,7 +158,7 @@ public struct GlobalSettingsView: View {
                                 .padding(.leading, 14)
                         }
                         Spacer()
-                        Text(agent.available ? "已就绪" : agent.installed ? "待登录" : "未安装")
+                        Text(agent.readiness)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(agent.available ? Radix.jade11.color : Radix.textSecondary.color)
                     }

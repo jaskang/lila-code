@@ -53,11 +53,32 @@ public enum ThemeChoice: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+struct ChatDraft: Equatable {
+    var text = ""
+    var quote: MessageQuote?
+    var references: [String] = []
+    var files: [URL] = []
+}
+
+@Observable final class ProjectEdits {
+    var memoryDraft = ""
+    var rulesDraft = ""
+    var editingMemory = false
+    var editingRules = false
+    var savingMemory = false
+    var savingRules = false
+    var asanaDraft: String?
+    var pageNote = ""
+    var turningPage = false
+    var error: String?
+}
+
 /// Single @MainActor @Observable application store driving the native macOS UI at 120Hz.
 @Observable
 public final class AppStore {
     // Connection & daemon state
     public var connected = false
+    private(set) var legacyCore = false
     public var bootNote = "正在连接本地 Go Core…"
     public var latestSeq: Int64 = 0
     public var toastMessage: String?
@@ -72,8 +93,17 @@ public final class AppStore {
     public var globalSettingsOpen = false
     public var globalSettingsTab: GlobalSettingsTab = .engines
     public var commandPaletteOpen = false
-    public var findBarOpen = false
+    public var findBarOpen = false {
+        didSet { if !findBarOpen { findQuery = "" } }
+    }
+    var turnPageOpen = false
+    var roomLoadError: String?
+    private var roomLoadID = UUID()
+    private var projectEdits: [String: ProjectEdits] = [:]
+    var edits = ProjectEdits()
     public var findQuery = ""
+    var highlightedBlockID: String?
+    private var highlightTask: Task<Void, Never>?
     public var wideDocSheetOpen = false
     public var newProjectSheetOpen = false
     public var renameTargetProject: Project?
@@ -97,6 +127,14 @@ public final class AppStore {
     public var projectRules: ProjectFileResponse?
 
     // Document reader state (supports BOTH versioned artifacts AND real repo .md files)
+    enum DocumentSource: Equatable {
+        case file(String)
+        case artifact(String, Int64?)
+    }
+    private var readerRequestID = UUID()
+    private var readerSource: DocumentSource?
+    var readerError: String?
+    var readerLoading = false
     public var readerWorkspaceFile: ProjectFileResponse?
     public var readerArtifactName: String?
     public var readerArtifactVersion: ArtifactVersion?
@@ -110,19 +148,40 @@ public final class AppStore {
     public var appSettings: AppSettingsResponse?
 
     // Composer draft state (preserved per room)
-    public var draftText = ""
-    public var draftQuote: MessageQuote?
-    public var draftReferences: [String] = []
-    public var sending = false
+    var draft = ChatDraft()
+    public var draftText: String {
+        get { draft.text }
+        set { draft.text = newValue }
+    }
+    public var draftQuote: MessageQuote? {
+        get { draft.quote }
+        set { draft.quote = newValue }
+    }
+    public var draftReferences: [String] {
+        get { draft.references }
+        set { draft.references = newValue }
+    }
+    public var sending: Bool { activeRoomID.map(sendingRooms.contains) ?? false }
     public var sendScrollNonce = 0
-    private var savedDrafts: [String: (text: String, quote: MessageQuote?, refs: [String])] = [:]
+    private var sendingRooms = Set<String>()
+    private var savedDrafts: [String: ChatDraft] = [:]
+    private var failedDrafts: [String: [ChatDraft]] = [:]
+    var hasFailedDraft: Bool { activeRoomID.flatMap { failedDrafts[$0]?.first } != nil }
+
+    func swapFailedDraft() {
+        guard let id = activeRoomID, let failed = failedDrafts[id]?.first else { return }
+        failedDrafts[id]?.removeFirst()
+        if draft != ChatDraft() { failedDrafts[id]?.append(draft) }
+        draft = failed
+    }
 
     private var client: CoreClient?
     private var wsTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var resizeQuietTask: Task<Void, Never>?
 
-    public init() {
+    public init(client: CoreClient? = nil) {
+        self.client = client
         if let raw = UserDefaults.standard.string(forKey: "lila.theme"),
            let saved = ThemeChoice(rawValue: raw) {
             themeChoice = saved
@@ -268,6 +327,7 @@ public final class AppStore {
 
             let (ws, health, allGates, cfg) = try await (wsReq, healthReq, gatesReq, cfgReq)
             connected = true
+            legacyCore = health.singleUseApproval != true
             latestSeq = max(latestSeq, health.latestSeq)
             projects = ws.projects
             members = ws.members
@@ -293,23 +353,33 @@ public final class AppStore {
     }
 
     public func selectProject(_ projectID: String) async {
-        if let prevRoom = activeRoomID {
-            savedDrafts[prevRoom] = (draftText, draftQuote, draftReferences)
+        if selectedProjectID != projectID {
+            if let previous = activeRoomID { savedDrafts[previous] = draft }
+            if let previous = selectedProjectID { projectEdits[previous] = edits }
+            selectedProjectID = projectID
+            edits = projectEdits[projectID] ?? ProjectEdits()
+            draft = activeRoomID.flatMap { savedDrafts.removeValue(forKey: $0) } ?? ChatDraft()
+            roomLoadID = UUID()
+            roomLoadError = nil
+            transcript = []
+            artifacts = []
+            roomFiles = []
+            projectMemory = nil
+            projectRules = nil
         }
-        selectedProjectID = projectID
+        highlightTask?.cancel()
+        highlightedBlockID = nil
+        readerRequestID = UUID()
+        readerSource = nil
+        readerWorkspaceFile = nil
+        readerArtifactName = nil
+        readerArtifactVersion = nil
+        readerArtifactVersions = []
+        readerError = nil
+        readerLoading = false
         rightPane = nil
         findBarOpen = false
-        findQuery = ""
-
-        if let nextRoom = activeRoomID, let saved = savedDrafts[nextRoom] {
-            draftText = saved.text
-            draftQuote = saved.quote
-            draftReferences = saved.refs
-        } else {
-            draftText = ""
-            draftQuote = nil
-            draftReferences = []
-        }
+        turnPageOpen = false
 
         if let proj = activeProject {
             await loadRoomDetails(project: proj)
@@ -317,24 +387,28 @@ public final class AppStore {
     }
 
     public func loadRoomDetails(project: Project) async {
-        guard let client else { return }
+        guard let client, project.id == selectedProjectID else { return }
+        let requestID = UUID()
+        roomLoadID = requestID
         let roomID = project.chatID
         do {
             async let trReq = client.transcript(roomID: roomID)
             async let artReq = client.artifacts(roomID: roomID)
             async let filesReq = client.roomFiles(roomID: roomID)
-            async let memReq = client.projectMemory(projectID: project.id)
-            async let rulesReq = client.projectRules(projectID: project.id)
+            async let memReq = try? client.projectMemory(projectID: project.id)
+            async let rulesReq = try? client.projectRules(projectID: project.id)
 
             let (tr, arts, files, mem, rules) = try await (trReq, artReq, filesReq, memReq, rulesReq)
-            guard selectedProjectID == project.id else { return }
+            guard selectedProjectID == project.id, roomLoadID == requestID else { return }
+            roomLoadError = mem == nil || rules == nil ? "无法加载记忆或群规，请检查项目目录" : nil
             transcript = tr
             artifacts = arts
             roomFiles = files
             projectMemory = mem
             projectRules = rules
         } catch {
-            showToast(error.localizedDescription)
+            guard selectedProjectID == project.id, roomLoadID == requestID else { return }
+            roomLoadError = error.localizedDescription
         }
     }
 
@@ -394,12 +468,36 @@ public final class AppStore {
         }
     }
 
+    func pickAttachments() {
+        guard let room = activeRoomID else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "添加"
+        panel.message = "发送时复制到本地项目附件目录，将文件路径提供给当前引擎。每个文件最多 15 MB。"
+        guard panel.runModal() == .OK, room == activeRoomID else { return }
+        for file in panel.urls where !draft.files.contains(file) {
+            draft.files.append(file)
+        }
+    }
+
     public func sendDraft(steer: Bool = false) async {
         guard let client, let roomID = activeRoomID else { return }
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !sending else { return }
-        sending = true
-        defer { sending = false }
+        guard (!trimmed.isEmpty || !draft.files.isEmpty), !sending else { return }
+        if let conflict = steeringConflict {
+            showToast(conflict)
+            return
+        }
+        if legacyCore && (!draft.files.isEmpty || steer) {
+            showToast("请重启 Core 后再发送附件或补充消息")
+            return
+        }
+        findBarOpen = false
+        highlightedBlockID = nil
+        let original = draft
+        sendingRooms.insert(roomID)
+        defer { sendingRooms.remove(roomID) }
 
         let quote = draftQuote
         let refs = draftReferences
@@ -413,13 +511,12 @@ public final class AppStore {
             role: "user",
             text: trimmed,
             entryKind: "message",
-            metadata: quote != nil || !refs.isEmpty ? UserMessageMeta(quote: quote, references: refs.isEmpty ? nil : refs, attachments: nil) : nil
+            metadata: UserMessageMeta(quote: quote, references: refs, attachments: nil,
+                                      attachmentNames: original.files.map(\.lastPathComponent))
         )
 
         // Immediate 0ms visual feedback: user bubble + pending AI reply row appear on the exact same frame
-        draftText = ""
-        draftQuote = nil
-        draftReferences = []
+        draft = ChatDraft()
         withAnimation(.spring(duration: 0.24, bounce: 0.06)) {
             transcript.append(optimisticEntry)
             if relays[roomID] == nil {
@@ -429,27 +526,47 @@ public final class AppStore {
         sendScrollNonce &+= 1
 
         do {
+            var attachmentIDs: [String] = []
+            for file in original.files {
+                attachmentIDs.append(try await client.uploadAttachment(roomID: roomID, file: file))
+            }
             try await client.sendChat(
                 roomID: roomID,
                 text: trimmed,
                 references: refs,
+                attachments: attachmentIDs,
                 quote: quote,
                 steer: steer
             )
-            if let proj = activeProject {
+            if let proj = activeProject, proj.chatID == roomID {
                 await loadRoomDetails(project: proj)
             }
         } catch {
-            // Roll back optimistic state cleanly if request failed
+            // Never write back into another room or overwrite text typed after Send.
             transcript.removeAll { $0.id == optimisticID }
             if relays[roomID]?.workerID == nil {
                 relays.removeValue(forKey: roomID)
             }
-            draftText = trimmed
-            draftQuote = quote
-            draftReferences = refs
-            showToast(error.localizedDescription)
+            restoreFailedDraft(original, roomID: roomID)
+            if activeRoomID == roomID { showToast(error.localizedDescription) }
         }
+    }
+
+    func restoreFailedDraft(_ original: ChatDraft, roomID: String) {
+        if activeRoomID == roomID && draft == ChatDraft() {
+            draft = original
+        } else if activeRoomID != roomID && (savedDrafts[roomID] ?? ChatDraft()) == ChatDraft() {
+            savedDrafts[roomID] = original
+        } else {
+            failedDrafts[roomID, default: []].append(original)
+        }
+    }
+
+    var steeringConflict: String? {
+        guard let running = runningMemberName,
+              let target = members.first(where: { draftText.localizedCaseInsensitiveContains("@\($0.name)") }),
+              running != target.name else { return nil }
+        return "\(running) 运行中，结束后再发给 \(target.name)"
     }
 
     private func inferTargetMember(from text: String) -> String {
@@ -472,34 +589,54 @@ public final class AppStore {
         }
     }
 
-    public func turnPage(memoryNote: String? = nil) async {
-        guard let client, let proj = activeProject else { return }
+    func requestTurnPage() {
+        guard !legacyCore else {
+            showToast("请重启 Core 后再翻篇")
+            return
+        }
+        guard activeProject != nil, connected, !isBusy, !sending else {
+            showToast("请连接项目并等待当前任务完成")
+            return
+        }
+        edits.error = nil
+        turnPageOpen = true
+    }
+
+    func turnPage() async {
+        guard let client, let proj = activeProject, !legacyCore, !isBusy, !sending, !edits.turningPage else { return }
+        let session = edits
+        let note = session.pageNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.turningPage = true
+        defer { session.turningPage = false }
         do {
-            try await client.turnPage(roomID: proj.chatID, memoryNote: memoryNote)
+            try await client.turnPage(roomID: proj.chatID, memoryNote: note.isEmpty ? nil : note)
+            session.pageNote = ""
+            guard selectedProjectID == proj.id else { return }
+            turnPageOpen = false
+            showToast(note.isEmpty ? "已翻篇，保留原有记忆" : "已翻篇，摘要已存入记忆")
             await loadRoomDetails(project: proj)
-            showToast("已翻篇，历史记录与项目记忆已保留")
         } catch {
-            showToast(error.localizedDescription)
+            session.error = error.localizedDescription
         }
     }
 
-    public func saveMemory(_ content: String) async {
-        guard let client, let pid = selectedProjectID else { return }
+    func saveProjectFile(memory: Bool, projectID: String, session: ProjectEdits) async {
+        guard let client, !session.savingMemory, !session.savingRules else { return }
+        session.savingMemory = memory
+        session.savingRules = !memory
+        defer { session.savingMemory = false; session.savingRules = false }
+        let content = memory ? session.memoryDraft : session.rulesDraft
         do {
-            projectMemory = try await client.saveProjectMemory(projectID: pid, content: content)
-            showToast("已保存 .lila/memory.md")
+            let file = memory
+                ? try await client.saveProjectMemory(projectID: projectID, content: content)
+                : try await client.saveProjectRules(projectID: projectID, content: content)
+            if memory && session.memoryDraft == content { session.editingMemory = false }
+            if !memory && session.rulesDraft == content { session.editingRules = false }
+            guard selectedProjectID == projectID else { return }
+            if memory { projectMemory = file } else { projectRules = file }
+            showToast("已保存 \(file.relPath)")
         } catch {
-            showToast(error.localizedDescription)
-        }
-    }
-
-    public func saveRules(_ content: String) async {
-        guard let client, let pid = selectedProjectID else { return }
-        do {
-            projectRules = try await client.saveProjectRules(projectID: pid, content: content)
-            showToast("已保存 .lila/rules.md")
-        } catch {
-            showToast(error.localizedDescription)
+            if selectedProjectID == projectID { showToast("保存失败，已保留草稿。\(error.localizedDescription)") }
         }
     }
 
@@ -545,11 +682,38 @@ public final class AppStore {
     public func resolveGate(_ gate: HumanGate, status: GateStatus, option: String, comment: String? = nil) async {
         guard let client else { return }
         do {
+            if gate.kind == .permissionApproval {
+                let health = try await client.health()
+                legacyCore = health.singleUseApproval != true
+                guard !legacyCore else {
+                    showToast("当前 Core 不支持单次授权，请先重启 Core")
+                    return
+                }
+            }
             _ = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment)
             showToast(status == .approved ? "已确认并继续" : "已取消")
             await refreshAll()
         } catch {
             showToast(error.localizedDescription)
+        }
+    }
+
+    func revealMessage(_ id: String) {
+        findBarOpen = false
+        let target = groupedBlocks.first { block in
+            if case .assistant(let assistant) = block { return assistant.entryIDs.contains(id) }
+            return block.id == id
+        }
+        guard let target else {
+            showToast("未找到原消息，请重新搜索")
+            return
+        }
+        highlightTask?.cancel()
+        highlightedBlockID = target.id
+        highlightTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            highlightedBlockID = nil
         }
     }
 
@@ -578,36 +742,47 @@ public final class AppStore {
     }
 
     public func openArtifactReader(name: String, version: Int64? = nil) async {
-        guard let client, let roomID = activeRoomID else { return }
-        readerWorkspaceFile = nil
-        readerArtifactName = name
-        withAnimation(AppleMotion.panel) {
-            rightPane = .document
-        }
-        do {
-            async let verReq = client.readArtifact(roomID: roomID, name: name, version: version)
-            async let versReq = client.artifactVersions(roomID: roomID, name: name)
-            let (ver, vers) = try await (verReq, versReq)
-            readerArtifactVersion = ver
-            readerArtifactVersions = vers
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        await loadDocument(.artifact(name, version))
     }
 
     public func openWorkspaceMarkdown(_ path: String) async {
-        guard let client, let pid = selectedProjectID else { return }
+        await loadDocument(.file(path))
+    }
+
+    func retryDocument() async {
+        if let readerSource { await loadDocument(readerSource) }
+    }
+
+    private func loadDocument(_ source: DocumentSource) async {
+        guard let client, let project = activeProject else { return }
+        let id = UUID()
+        readerRequestID = id
+        readerSource = source
+        readerError = nil
+        readerLoading = true
+        readerWorkspaceFile = nil
         readerArtifactName = nil
         readerArtifactVersion = nil
         readerArtifactVersions = []
-        readerWorkspaceFile = nil
-        withAnimation(AppleMotion.panel) {
-            rightPane = .document
-        }
+        withAnimation(AppleMotion.panel) { rightPane = .document }
+        defer { if readerRequestID == id { readerLoading = false } }
         do {
-            readerWorkspaceFile = try await client.workspaceFile(projectID: pid, path: path)
+            switch source {
+            case .artifact(let name, let version):
+                readerArtifactName = name
+                async let data = client.readArtifact(roomID: project.chatID, name: name, version: version)
+                async let versions = client.artifactVersions(roomID: project.chatID, name: name)
+                let (result, available) = try await (data, versions)
+                guard readerRequestID == id else { return }
+                readerArtifactVersion = result
+                readerArtifactVersions = available
+            case .file(let path):
+                let result = try await client.workspaceFile(projectID: project.id, path: path)
+                guard readerRequestID == id else { return }
+                readerWorkspaceFile = result
+            }
         } catch {
-            showToast(error.localizedDescription)
+            if readerRequestID == id { readerError = error.localizedDescription }
         }
     }
 
@@ -771,6 +946,7 @@ public final class AppStore {
             ))
 
         case "worker_error":
+            if let roomID = frame.roomID { activity[roomID] = .failed }
             guard frame.roomID == activeRoomID else { return }
             struct P: Decodable { let worker_id: String; let author: String; let message: String }
             if let p = try? JSONDecoder().decode(P.self, from: frame.payload) {
