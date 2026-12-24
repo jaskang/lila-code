@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:lila-code}/apps/macos",
+            "name": "Debug LilaCode (apps/macos)",
+            "target": "LilaCode",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug LilaCode (apps/macos)"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:lila-code}/apps/macos",
+            "name": "Release LilaCode (apps/macos)",
+            "target": "LilaCode",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release LilaCode (apps/macos)"
+        }
+    ]
+}
