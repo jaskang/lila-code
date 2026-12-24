@@ -137,7 +137,7 @@ func runMcpBridge(args []string) {
 				"id":      req.ID,
 				"result": map[string]any{
 					"protocolVersion": "2024-11-05",
-					"serverInfo":      map[string]string{"name": "lila", "version": "0.2.0"},
+					"serverInfo":      map[string]string{"name": "lila", "version": protocol.Version},
 					"capabilities":    map[string]any{"tools": map[string]any{}},
 				},
 			})

@@ -34,6 +34,7 @@ type pendingRuntimeApproval struct {
 }
 
 type activeRelay struct {
+	topic    string
 	progress protocol.RelayProgress
 	cancel   context.CancelFunc
 }
@@ -53,16 +54,17 @@ type CoreService struct {
 	subMu       sync.RWMutex
 	subscribers map[chan protocol.EventEnvelope]struct{}
 
-	relayMu sync.Mutex
-	relays  map[string]*activeRelay
+	threadMu sync.Mutex
+	relayMu  sync.Mutex
+	relays   map[string]*activeRelay
 
 	writeLockMu sync.Mutex
 	writeLocks  map[string]*sync.Mutex
 
-	workerMu      sync.Mutex
-	activeWorkers map[string]runtime.Session
-	workerRooms   map[string]string
-	workerMembers map[string]string
+	workerMu sync.Mutex
+	live     map[string]*worker
+	tasks    sync.WaitGroup
+	stopping bool
 
 	approvalMu       sync.Mutex
 	runtimeApprovals map[string]pendingRuntimeApproval
@@ -96,9 +98,7 @@ func New(cfg Config, st *store.Store) *CoreService {
 		subscribers:      make(map[chan protocol.EventEnvelope]struct{}),
 		relays:           make(map[string]*activeRelay),
 		writeLocks:       make(map[string]*sync.Mutex),
-		activeWorkers:    make(map[string]runtime.Session),
-		workerRooms:      make(map[string]string),
-		workerMembers:    make(map[string]string),
+		live:             make(map[string]*worker),
 		runtimeApprovals: make(map[string]pendingRuntimeApproval),
 		gateWaiters:      make(map[string]chan protocol.HumanGate),
 	}
@@ -111,21 +111,10 @@ func (s *CoreService) Shutdown() {
 	for _, r := range s.relays {
 		r.cancel()
 	}
-	s.relays = make(map[string]*activeRelay)
+	s.stopping = true
 	s.relayMu.Unlock()
-
-	s.workerMu.Lock()
-	sessions := make(map[string]runtime.Session, len(s.activeWorkers))
-	for k, v := range s.activeWorkers {
-		sessions[k] = v
-	}
-	s.activeWorkers = make(map[string]runtime.Session)
-	s.workerMu.Unlock()
-
-	for wid, sess := range sessions {
-		_ = sess.Close()
-		_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerClosed, nil)
-	}
+	s.tasks.Wait()
+	s.closeRoomWorkers("")
 }
 
 func (s *CoreService) Subscribe() chan protocol.EventEnvelope {
@@ -165,14 +154,14 @@ func (s *CoreService) Health() (protocol.HealthResponse, error) {
 		return protocol.HealthResponse{}, err
 	}
 	s.workerMu.Lock()
-	active := len(s.activeWorkers)
+	active := len(s.live)
 	s.workerMu.Unlock()
 	return protocol.HealthResponse{
 		Status:            "ok",
-		Version:           "0.2.1",
-		SingleUseApproval: true,
-		LatestSeq:         seq,
-		ActiveWorkers:     active,
+		Version:           protocol.Version,
+		SingleUseApproval: true, ExecutionOptions: true,
+		LatestSeq:     seq,
+		ActiveWorkers: active,
 	}, nil
 }
 
@@ -681,6 +670,38 @@ func (s *CoreService) CreateGate(roomID string, req protocol.CreateGateRequest) 
 }
 
 func (s *CoreService) ResolveGate(gateID string, req protocol.ResolveGateRequest) (protocol.HumanGate, error) {
+	if req.Status != protocol.GateApproved && req.Status != protocol.GateRejected && req.Status != protocol.GateRevisionRequested && req.Status != protocol.GateCancelled {
+		return protocol.HumanGate{}, errors.New("无效的确认状态")
+	}
+	if req.Status == protocol.GateApproved {
+		gates, err := s.store.ListGates("", true)
+		if err != nil {
+			return protocol.HumanGate{}, err
+		}
+		for _, g := range gates {
+			if g.ID == gateID {
+				if g.Kind == protocol.GatePermissionApproval && len(g.Options) == 1 && g.Options[0] == "拒绝" {
+					return g, errors.New("该请求只能拒绝")
+				}
+				var meta struct {
+					Questions []struct{ ID string }
+					Mode      string
+				}
+				_ = json.Unmarshal(g.Metadata, &meta)
+				for _, q := range meta.Questions {
+					if strings.TrimSpace(req.Answers[q.ID]) == "" {
+						return g, errors.New("请回答全部问题")
+					}
+				}
+				if meta.Mode == "form" {
+					var obj map[string]any
+					if json.Unmarshal(req.Content, &obj) != nil || obj == nil {
+						return g, errors.New("请提交 JSON 对象")
+					}
+				}
+			}
+		}
+	}
 	resolved, err := s.store.ResolveGate(gateID, req)
 	if err != nil {
 		return resolved, err
@@ -695,10 +716,12 @@ func (s *CoreService) ResolveGate(gateID string, req protocol.ResolveGateRequest
 
 	if hasRuntime {
 		s.workerMu.Lock()
-		sess := s.activeWorkers[pa.workerID]
+		w := s.live[pa.workerID]
 		s.workerMu.Unlock()
-		if sess != nil {
-			_ = sess.RespondApproval(pa.requestID, runtime.ApprovalDecision{
+		if w == nil {
+			err = errors.New("引擎已断开，确认未送达")
+		} else {
+			err = w.session.RespondApproval(pa.requestID, runtime.ApprovalDecision{Answers: req.Answers, Content: req.Content,
 				Approved: resolved.Status == protocol.GateApproved,
 				OptionID: resolved.DecisionOption,
 				Comment:  resolved.DecisionComment,
@@ -719,7 +742,7 @@ func (s *CoreService) ResolveGate(gateID string, req protocol.ResolveGateRequest
 		"status":          resolved.Status,
 		"decision_option": resolved.DecisionOption,
 	})
-	return resolved, nil
+	return resolved, err
 }
 
 func (s *CoreService) UploadAttachment(roomID string, req protocol.UploadAttachmentRequest) (protocol.AttachmentRef, error) {
@@ -805,6 +828,9 @@ func (s *CoreService) TurnPage(roomID string, req protocol.TurnPageRequest) erro
 		}
 	}
 	s.closeRoomWorkers(roomID)
+	if err := s.store.SetKV("threads."+roomID, "{}"); err != nil {
+		return err
+	}
 	if err := s.store.ClearRoomWorkerSessions(roomID); err != nil {
 		return err
 	}
@@ -908,288 +934,31 @@ func (s *CoreService) isRoomRunning(roomID string) bool {
 
 func (s *CoreService) closeRoomWorkers(roomID string) {
 	s.workerMu.Lock()
-	var toClose []string
-	for wid, rid := range s.workerRooms {
-		if rid == roomID {
-			toClose = append(toClose, wid)
-		}
-	}
-	sessions := make([]runtime.Session, 0, len(toClose))
-	for _, wid := range toClose {
-		if sess, ok := s.activeWorkers[wid]; ok {
-			sessions = append(sessions, sess)
-			delete(s.activeWorkers, wid)
-		}
-		delete(s.workerRooms, wid)
-		delete(s.workerMembers, wid)
-	}
-	s.workerMu.Unlock()
-	for _, sess := range sessions {
-		_ = sess.Close()
-	}
-}
-
-func (s *CoreService) StopChat(roomID string) error {
-	s.relayMu.Lock()
-	r, ok := s.relays[roomID]
-	s.relayMu.Unlock()
-	if !ok {
-		return errors.New("当前没有运行中的成员")
-	}
-	r.cancel()
-	if r.progress.WorkerID != "" {
-		s.workerMu.Lock()
-		sess := s.activeWorkers[r.progress.WorkerID]
-		s.workerMu.Unlock()
-		if sess != nil {
-			_ = sess.Interrupt()
-		}
-	}
-	return nil
-}
-
-func (s *CoreService) SendChat(roomID string, req protocol.SendChatRequest) error {
-	proj, err := s.store.GetProjectByRoom(roomID)
-	if err != nil || proj == nil {
-		return errors.New("群聊不存在")
-	}
-	text := strings.TrimSpace(req.Text)
-	if text == "" && len(req.Attachments) == 0 {
-		return errors.New("请输入消息内容")
-	}
-
-	paths, names, err := s.attachmentPaths(roomID, req.Attachments)
-	if err != nil {
-		return err
-	}
-	// Provide the local CLI with paths to the selected copies. Keep absolute paths out of history.
-	meta := buildUserMeta(req.Quote, req.References, req.Attachments, names)
-	req.References = append(req.References, paths...)
-	members, err := s.store.ListMembers()
-	if err != nil || len(members) == 0 {
-		return errors.New("未找到成员配置")
-	}
-	member := pickMember(members, req.MemberID, text)
-
-	// Steer running worker if requested
-	if req.Steer {
-		s.relayMu.Lock()
-		r, ok := s.relays[roomID]
-		s.relayMu.Unlock()
-		if !ok || r.progress.WorkerID == "" {
-			return errors.New("当前没有运行中的成员")
-		}
-		if (req.MemberID != "" || mentionedMember(members, text) != nil) && member.Name != r.progress.MemberName {
-			return fmt.Errorf("%s 正在运行，不能将给 %s 的消息作为补充发送", r.progress.MemberName, member.Name)
-		}
-		s.workerMu.Lock()
-		sess := s.activeWorkers[r.progress.WorkerID]
-		s.workerMu.Unlock()
-		if sess == nil {
-			return errors.New("当前会话不可用")
-		}
-		_, _ = s.emit(roomID, "user_message", map[string]any{"text": text, "metadata": meta})
-		return sess.SendPrompt(context.Background(), formatTurnInput(text, req.References, req.Quote), true)
-	}
-
-	rt, model := s.resolveRuntimeAndModel(member, req)
-	if rt == "" {
-		return errors.New("未检测到可用的本地 AI 引擎（agy / codex），请先在设置中检测")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	s.relayMu.Lock()
-	if _, busy := s.relays[roomID]; busy {
-		s.relayMu.Unlock()
-		cancel()
-		return errors.New("当前成员正在运行，请等待完成或点击停止")
-	}
-	prog := protocol.RelayProgress{MemberName: member.Name}
-	s.relays[roomID] = &activeRelay{progress: prog, cancel: cancel}
-	s.relayMu.Unlock()
-
-	_, _ = s.emit(roomID, "relay_changed", map[string]any{"room_id": roomID, "progress": prog})
-	_, _ = s.emit(roomID, "user_message", map[string]any{"text": text, "metadata": meta})
-
-	go s.runTurn(ctx, *proj, member, rt, model, req)
-	return nil
-}
-
-func (s *CoreService) runTurn(
-	ctx context.Context,
-	proj protocol.Project,
-	member protocol.Member,
-	rt protocol.RuntimeKind,
-	model string,
-	req protocol.SendChatRequest,
-) {
-	roomID := proj.ChatID
-	defer func() {
-		s.relayMu.Lock()
-		delete(s.relays, roomID)
-		s.relayMu.Unlock()
-		_, _ = s.emit(roomID, "relay_changed", map[string]any{"room_id": roomID, "progress": nil})
-	}()
-
-	// Phase 1 concurrency strategy: read-only turns run concurrently;
-	// code-writing turns in the same project serialize cleanly on a per-project write lock.
-	if member.MaxAccess != protocol.AccessReadOnly {
-		wlock := s.projectWriteLock(proj.ID)
-		wlock.Lock()
-		defer wlock.Unlock()
-	}
-	if ctx.Err() != nil {
-		return
-	}
-
-	wid, sess, err := s.ensureWorker(proj, member, rt, model, req.Effort)
-	if err != nil {
-		_, _ = s.emit(roomID, "worker_error", map[string]any{"worker_id": "", "author": member.Name, "message": err.Error()})
-		return
-	}
-
-	prog := protocol.RelayProgress{MemberName: member.Name, WorkerID: wid}
-	s.relayMu.Lock()
-	if r, ok := s.relays[roomID]; ok {
-		r.progress = prog
-	}
-	s.relayMu.Unlock()
-	_, _ = s.emit(roomID, "relay_changed", map[string]any{"room_id": roomID, "progress": prog})
-	_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerRunning, nil)
-	_, _ = s.emit(roomID, "worker_status_changed", map[string]any{"room_id": roomID, "worker_id": wid, "status": protocol.WorkerRunning})
-
-	prompt := s.buildFullPrompt(proj, member, req)
-	sub := s.Subscribe()
-	defer s.Unsubscribe(sub)
-
-	if err := sess.SendPrompt(ctx, prompt, false); err != nil {
-		if ctx.Err() == nil {
-			_, _ = s.emit(roomID, "worker_error", map[string]any{"worker_id": wid, "author": member.Name, "message": err.Error()})
-			_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerFailed, nil)
-		}
-		return
-	}
-
-	// Agy sends TurnCompleted right inside SendPrompt; Codex sends TurnCompleted asynchronously via notification.
-	if rt == protocol.RuntimeAgy {
-		_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerIdle, nil)
-		_, _ = s.emit(roomID, "worker_status_changed", map[string]any{"room_id": roomID, "worker_id": wid, "status": protocol.WorkerIdle})
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			_ = sess.Interrupt()
-			_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerIdle, nil)
-			return
-		case env, ok := <-sub:
-			if !ok {
-				return
-			}
-			if env.RoomID != roomID {
-				continue
-			}
-			if env.Type == "worker_turn_completed" || env.Type == "worker_error" {
-				var p struct {
-					WorkerID string `json:"worker_id"`
-				}
-				_ = json.Unmarshal(env.Payload, &p)
-				if p.WorkerID == wid {
-					_ = s.store.UpdateWorkerStatus(wid, protocol.WorkerIdle, nil)
-					return
-				}
-			}
-		}
-	}
-}
-
-func (s *CoreService) ensureWorker(
-	proj protocol.Project,
-	member protocol.Member,
-	rt protocol.RuntimeKind,
-	model string,
-	effort string,
-) (string, runtime.Session, error) {
-	roomID := proj.ChatID
-	// Reuse existing active session for this room + member
-	s.workerMu.Lock()
-	for wid, sess := range s.activeWorkers {
-		if s.workerRooms[wid] == roomID && s.workerMembers[wid] == member.ID {
-			s.workerMu.Unlock()
-			return wid, sess, nil
+	var toClose []*worker
+	for id, w := range s.live {
+		if roomID == "" || w.room == roomID {
+			delete(s.live, id)
+			toClose = append(toClose, w)
 		}
 	}
 	s.workerMu.Unlock()
-
-	ws, err := s.store.CreateWorker(protocol.WorkerSession{
-		RoomID:      roomID,
-		MemberID:    member.ID,
-		MemberName:  member.Name,
-		Runtime:     rt,
-		Model:       model,
-		AccessLevel: member.MaxAccess,
-		Status:      protocol.WorkerStarting,
-	})
-	if err != nil {
-		return "", nil, err
+	for _, w := range toClose {
+		s.retire(w)
 	}
-
-	eventsCh := make(chan runtime.Event, 256)
-	var mcpServers []runtime.McpServerSpec
-	if s.cfg.SelfBin != "" && s.cfg.CoreBaseURL != "" {
-		mcpServers = append(mcpServers, runtime.McpServerSpec{
-			Name:    "lila",
-			Command: s.cfg.SelfBin,
-			Args:    []string{"mcp-bridge", "--core-url", s.cfg.CoreBaseURL, "--room-id", roomID, "--worker-id", ws.ID},
-			Env:     map[string]string{"LILA_AUTH_TOKEN": s.cfg.AuthToken},
-		})
-	}
-
-	spec := runtime.LaunchSpec{
-		Cwd:                   proj.RootPath,
-		Model:                 model,
-		Effort:                effort,
-		AccessLevel:           member.MaxAccess,
-		DeveloperInstructions: s.buildDeveloperInstructions(proj, member),
-		McpServers:            mcpServers,
-	}
-
-	s.cfgMu.RLock()
-	agyBin, codexBin := s.agyBin, s.codexBin
-	s.cfgMu.RUnlock()
-
-	var sess runtime.Session
-	switch rt {
-	case protocol.RuntimeAgy:
-		sess, err = runtime.LaunchAgy(agyBin, spec, eventsCh)
-	case protocol.RuntimeCodex:
-		sess, err = runtime.LaunchCodex(codexBin, spec, eventsCh)
-	default:
-		err = fmt.Errorf("unsupported runtime: %s", rt)
-	}
-	if err != nil {
-		_ = s.store.UpdateWorkerStatus(ws.ID, protocol.WorkerFailed, nil)
-		return "", nil, err
-	}
-
-	nativeID := sess.NativeSessionID()
-	_ = s.store.UpdateWorkerStatus(ws.ID, protocol.WorkerIdle, &nativeID)
-
-	s.workerMu.Lock()
-	s.activeWorkers[ws.ID] = sess
-	s.workerRooms[ws.ID] = roomID
-	s.workerMembers[ws.ID] = member.ID
-	s.workerMu.Unlock()
-
-	go s.pumpWorkerEvents(roomID, ws.ID, member.Name, eventsCh)
-	return ws.ID, sess, nil
 }
 
-func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-chan runtime.Event) {
+func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-chan runtime.Event, w *worker) {
+	defer close(w.exited)
 	for ev := range ch {
 		switch ev.Kind {
+		case runtime.EventUsage:
+			w.used.Store(ev.Used)
+			w.window.Store(ev.Window)
+			_, _ = s.emit(roomID, "context_usage", map[string]any{"worker_id": workerID, "used": ev.Used, "window": ev.Window})
 		case runtime.EventMessageDelta:
+			if !ev.IsThought {
+				w.output.WriteString(ev.Chunk)
+			}
 			_, _ = s.emit(roomID, "worker_message_delta", map[string]any{
 				"worker_id":  workerID,
 				"author":     author,
@@ -1197,6 +966,10 @@ func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-cha
 				"is_thought": ev.IsThought,
 			})
 		case runtime.EventToolActivity:
+			if w.key == "" && ev.CommandResult != "" {
+				w.commands = append(w.commands, truncateRunes(ev.CommandResult, 512))
+				w.lastCommandOK = ev.ToolStatus == "done"
+			}
 			_, _ = s.emit(roomID, "worker_tool_activity", map[string]any{
 				"worker_id":    workerID,
 				"author":       author,
@@ -1206,6 +979,7 @@ func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-cha
 				"status":       ev.ToolStatus,
 			})
 		case runtime.EventApprovalRequested:
+			s.approvalMu.Lock()
 			g, err := s.CreateGate(roomID, protocol.CreateGateRequest{
 				WorkerID: workerID,
 				Kind:     protocol.GatePermissionApproval,
@@ -1215,10 +989,12 @@ func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-cha
 				Metadata: ev.Metadata,
 			})
 			if err == nil {
-				s.approvalMu.Lock()
 				s.runtimeApprovals[g.ID] = pendingRuntimeApproval{workerID: workerID, requestID: ev.RequestID}
-				s.approvalMu.Unlock()
 				_ = s.store.UpdateWorkerStatus(workerID, protocol.WorkerWaitingApproval, nil)
+			}
+			s.approvalMu.Unlock()
+			if err != nil {
+				_ = w.session.RespondApproval(ev.RequestID, runtime.ApprovalDecision{})
 			}
 		case runtime.EventTurnCompleted:
 			_, _ = s.emit(roomID, "worker_turn_completed", map[string]any{
@@ -1226,11 +1002,20 @@ func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-cha
 				"author":    author,
 				"summary":   ev.Reason,
 			})
+			select {
+			case w.done <- result{w.output.String(), ev.Reason}:
+			default:
+			}
+			w.output.Reset()
 		case runtime.EventExited:
+
+			select {
+			case w.done <- result{"", ev.Reason}:
+			default:
+			}
 			s.workerMu.Lock()
-			delete(s.activeWorkers, workerID)
-			delete(s.workerRooms, workerID)
-			delete(s.workerMembers, workerID)
+			delete(s.live, workerID)
+
 			s.workerMu.Unlock()
 			_ = s.store.UpdateWorkerStatus(workerID, protocol.WorkerClosed, nil)
 			return
@@ -1243,90 +1028,15 @@ func (s *CoreService) buildDeveloperInstructions(proj protocol.Project, member p
 	fmt.Fprintf(&b, "你在 Lila Code 项目群聊「%s」中扮演成员「%s」（%s）。\n%s\n", proj.Name, member.Name, member.RoleLabel, member.Prompt)
 	if rules, err := s.ReadProjectFile(proj.ID, ".lila/rules.md"); err == nil && strings.TrimSpace(rules.Content) != "" {
 		b.WriteString("\n[项目群规 .lila/rules.md]\n")
-		b.WriteString(truncateRunes(strings.TrimSpace(rules.Content), 4000))
+		b.WriteString(strings.TrimSpace(rules.Content))
 		b.WriteString("\n")
 	}
 	if mem, err := s.ReadProjectFile(proj.ID, ".lila/memory.md"); err == nil && strings.TrimSpace(mem.Content) != "" {
 		b.WriteString("\n[项目记忆 .lila/memory.md]\n")
-		b.WriteString(truncateRunes(strings.TrimSpace(mem.Content), 4000))
+		b.WriteString(strings.TrimSpace(mem.Content))
 		b.WriteString("\n")
 	}
 	return b.String()
-}
-
-func (s *CoreService) buildFullPrompt(proj protocol.Project, member protocol.Member, req protocol.SendChatRequest) string {
-	// Include recent public messages after the last 翻篇 divider
-	entries, _ := s.store.ListTranscript(proj.ChatID)
-	start := 0
-	for i := len(entries) - 1; i >= 0; i-- {
-		if entries[i].EntryKind == "turn_page" {
-			start = i + 1
-			break
-		}
-	}
-	var history []string
-	for _, e := range entries[start:] {
-		if e.IsTool || e.IsThought || e.IsError || e.EntryKind == "turn_page" || strings.TrimSpace(e.Text) == "" {
-			continue
-		}
-		history = append(history, fmt.Sprintf("%s: %s", e.Author, truncateRunes(e.Text, 800)))
-	}
-	if len(history) > 16 {
-		history = history[len(history)-16:]
-	}
-
-	var b strings.Builder
-	b.WriteString(s.buildDeveloperInstructions(proj, member))
-	if len(history) > 1 {
-		b.WriteString("\n近期群聊记录：\n")
-		b.WriteString(strings.Join(history[:len(history)-1], "\n"))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n当前用户消息：\n")
-	b.WriteString(formatTurnInput(req.Text, req.References, req.Quote))
-	return b.String()
-}
-
-func (s *CoreService) resolveRuntimeAndModel(member protocol.Member, req protocol.SendChatRequest) (protocol.RuntimeKind, string) {
-	if req.Runtime != "" {
-		return req.Runtime, req.Model
-	}
-	agents := s.GetLocalAgents(false)
-	var agyReady, codexReady *protocol.LocalAgentStatus
-	for i := range agents {
-		if agents[i].Available {
-			if agents[i].Runtime == protocol.RuntimeAgy {
-				agyReady = &agents[i]
-			} else if agents[i].Runtime == protocol.RuntimeCodex {
-				codexReady = &agents[i]
-			}
-		}
-	}
-
-	pickModel := func(a *protocol.LocalAgentStatus) string {
-		if req.Model != "" {
-			return req.Model
-		}
-		if len(a.Models) > 0 {
-			return a.Models[0].ID
-		}
-		return ""
-	}
-
-	lname := strings.ToLower(member.Name)
-	if lname == "codex" && codexReady != nil {
-		return protocol.RuntimeCodex, pickModel(codexReady)
-	}
-	if (lname == "antigravity" || lname == "lila") && agyReady != nil {
-		return protocol.RuntimeAgy, pickModel(agyReady)
-	}
-	if agyReady != nil {
-		return protocol.RuntimeAgy, pickModel(agyReady)
-	}
-	if codexReady != nil {
-		return protocol.RuntimeCodex, pickModel(codexReady)
-	}
-	return "", ""
 }
 
 // --- MCP Tools ---
@@ -1339,6 +1049,7 @@ type McpToolDef struct {
 
 func (s *CoreService) ListMcpTools() []McpToolDef {
 	return []McpToolDef{
+		{Name: "lila_message_read", Description: "Read a complete public handoff in this topic by event ID.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}, "required": []string{"id"}}},
 		{
 			Name:        "lila_artifact_write",
 			Description: "Write or update a versioned .md proposal/document in the project group chat.",
@@ -1417,10 +1128,43 @@ func (s *CoreService) ExecuteMcpTool(req protocol.McpToolCallRequest) protocol.M
 		return errResp(errors.New("room not found"))
 	}
 
+	if req.CallerWorkerID != "" {
+		s.workerMu.Lock()
+		worker := s.live[req.CallerWorkerID]
+
+		s.workerMu.Unlock()
+		if worker == nil || worker.room != req.RoomID {
+			return errResp(errors.New("调用会话不可用"))
+		}
+		if worker.readOnly && (req.Name == "lila_memory_append" || (worker.key == "" && req.Name == "lila_artifact_write")) {
+			return errResp(errors.New("只读任务不能修改项目"))
+		}
+	}
 	var args map[string]any
 	_ = json.Unmarshal(req.Arguments, &args)
 
 	switch req.Name {
+	case "lila_message_read":
+		s.relayMu.Lock()
+		relay := s.relays[req.RoomID]
+		s.relayMu.Unlock()
+		if relay == nil {
+			return errResp(errors.New("没有运行中的任务"))
+		}
+		entries, err := s.ListTranscript(req.RoomID)
+		if err != nil {
+			return errResp(err)
+		}
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i]
+			if e.EntryKind == "turn_page" {
+				break
+			}
+			if e.ID == args["id"] && e.Topic == relay.topic && !e.IsThought && e.EntryKind == "message" {
+				return okResp(e.Text)
+			}
+		}
+		return errResp(errors.New("当前话题未找到该消息"))
 	case "lila_artifact_write":
 		name, _ := args["name"].(string)
 		content, _ := args["content"].(string)
@@ -1459,6 +1203,7 @@ func (s *CoreService) ExecuteMcpTool(req protocol.McpToolCallRequest) protocol.M
 				}
 			}
 		}
+		s.approvalMu.Lock()
 		g, err := s.CreateGate(req.RoomID, protocol.CreateGateRequest{
 			WorkerID:     req.CallerWorkerID,
 			Kind:         protocol.GateHumanReview,
@@ -1468,10 +1213,10 @@ func (s *CoreService) ExecuteMcpTool(req protocol.McpToolCallRequest) protocol.M
 			Options:      []string{"确认执行", "取消"},
 		})
 		if err != nil {
+			s.approvalMu.Unlock()
 			return errResp(err)
 		}
 		ch := make(chan protocol.HumanGate, 1)
-		s.approvalMu.Lock()
 		s.gateWaiters[g.ID] = ch
 		s.approvalMu.Unlock()
 

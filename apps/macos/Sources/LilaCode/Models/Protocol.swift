@@ -40,11 +40,13 @@ public struct HealthResponse: Codable, Sendable {
     public let latestSeq: Int64
     public let activeWorkers: Int
     public let singleUseApproval: Bool?
+    public var executionOptions: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case status, version
         case latestSeq = "latest_seq"
         case activeWorkers = "active_workers"
+        case executionOptions = "execution_options"
         case singleUseApproval = "single_use_approval"
     }
 }
@@ -146,6 +148,7 @@ public struct TranscriptEntry: Codable, Sendable, Identifiable, Equatable {
     public let toolStatus: String?
     public let toolDetail: String?
     public let entryKind: String?
+    public var topic: String? = nil
     public let metadata: UserMessageMeta?
 
     public init(
@@ -183,7 +186,7 @@ public struct TranscriptEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, author, role, text, metadata
+        case id, seq, author, role, text, metadata, topic
         case roomID = "room_id"
         case workerID = "worker_id"
         case isThought = "is_thought"
@@ -251,10 +254,11 @@ public struct HumanGate: Codable, Sendable, Identifiable, Equatable {
     public let status: GateStatus
     public let decisionOption: String?
     public let decisionComment: String?
+    public var metadata: GateForm? = nil
     public let version: Int64
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, summary, options, status, version
+        case id, kind, title, summary, options, status, version, metadata
         case roomID = "room_id"
         case workerID = "worker_id"
         case artifactRefs = "artifact_refs"
@@ -264,10 +268,17 @@ public struct HumanGate: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct RelayProgress: Codable, Sendable, Equatable {
+    public var runtime: RuntimeKind? = nil
+    public var model: String? = nil
+    public var effort: String? = nil
+    public var serviceTier: String? = nil
+    public var stage: String? = nil
     public let memberName: String
     public let workerID: String?
 
     enum CodingKeys: String, CodingKey {
+        case runtime, model, effort, stage
+        case serviceTier = "service_tier"
         case memberName = "member_name"
         case workerID = "worker_id"
     }
@@ -331,11 +342,15 @@ public struct LocalAgentModel: Codable, Sendable, Identifiable, Equatable {
     public let description: String?
     public let supportedEfforts: [String]?
     public let defaultEffort: String?
+    public var serviceTiers: [String]? = nil
+    public var isDefault: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, description
         case displayName = "display_name"
         case supportedEfforts = "supported_efforts"
+        case isDefault = "is_default"
+        case serviceTiers = "service_tiers"
         case defaultEffort = "default_effort"
     }
 }

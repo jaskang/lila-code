@@ -19,7 +19,7 @@ public struct RichComposerView: View {
 
     private var canSend: Bool {
         store.connected && !store.sending && !store.edits.turningPage &&
-            !(store.legacyCore && (store.isBusy || !store.draft.files.isEmpty)) && store.steeringConflict == nil &&
+            !store.legacyCore && store.steeringConflict == nil &&
             (!store.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.draft.files.isEmpty)
     }
 
@@ -218,6 +218,12 @@ public struct RichComposerView: View {
             }
 
             if let running = store.runningMemberName, !store.sending {
+                if let relay = store.currentRelay {
+                    let values = [relay.stage, relay.runtime?.rawValue, relay.model, relay.effort, relay.serviceTier]
+                    let detail = values.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    let usage = store.usage.map { " · \($0.used) / \($0.window) tokens" } ?? ""
+                    Text(detail + usage).font(.caption.monospacedDigit()).textSelection(.enabled)
+                }
                 Text(store.steeringConflict ?? "回车补充给 \(running)")
                     .font(.system(size: 12))
                     .foregroundStyle(store.steeringConflict == nil ? Radix.textSecondary.color : Radix.amber11.color)
@@ -267,6 +273,7 @@ public struct RichComposerView: View {
                 .opacity(store.legacyCore || store.isBusy || !store.connected ? 0.45 : 1)
                 .help("清理底层上下文并保留聊天历史与 .lila/memory.md")
 
+                ExecutionControls()
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: 26)

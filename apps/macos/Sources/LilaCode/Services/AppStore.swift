@@ -79,6 +79,11 @@ public final class AppStore {
     // Connection & daemon state
     public var connected = false
     private(set) var legacyCore = false
+    var execution = ExecutionOptions()
+    private var savedExecution: [String: ExecutionOptions] = [:]
+    var threads: [TaskThread] = []
+    var usage: ContextUsage?
+    var currentRelay: RelayProgress? { activeRoomID.flatMap { relays[$0] } }
     public var bootNote = "正在连接本地 Go Core…"
     public var latestSeq: Int64 = 0
     public var toastMessage: String?
@@ -327,7 +332,7 @@ public final class AppStore {
 
             let (ws, health, allGates, cfg) = try await (wsReq, healthReq, gatesReq, cfgReq)
             connected = true
-            legacyCore = health.singleUseApproval != true
+            legacyCore = health.singleUseApproval != true || health.executionOptions != true
             latestSeq = max(latestSeq, health.latestSeq)
             projects = ws.projects
             members = ws.members
@@ -354,10 +359,16 @@ public final class AppStore {
 
     public func selectProject(_ projectID: String) async {
         if selectedProjectID != projectID {
-            if let previous = activeRoomID { savedDrafts[previous] = draft }
+            if let previous = activeRoomID {
+                savedDrafts[previous] = draft
+                savedExecution[previous] = execution
+            }
             if let previous = selectedProjectID { projectEdits[previous] = edits }
             selectedProjectID = projectID
             edits = projectEdits[projectID] ?? ProjectEdits()
+            execution = activeRoomID.flatMap { savedExecution[$0] } ?? ExecutionOptions()
+            threads = []
+            usage = nil
             draft = activeRoomID.flatMap { savedDrafts.removeValue(forKey: $0) } ?? ChatDraft()
             roomLoadID = UUID()
             roomLoadError = nil
@@ -392,16 +403,18 @@ public final class AppStore {
         roomLoadID = requestID
         let roomID = project.chatID
         do {
+            async let topics = try? client.threads(roomID: roomID)
             async let trReq = client.transcript(roomID: roomID)
             async let artReq = client.artifacts(roomID: roomID)
             async let filesReq = client.roomFiles(roomID: roomID)
             async let memReq = try? client.projectMemory(projectID: project.id)
             async let rulesReq = try? client.projectRules(projectID: project.id)
 
-            let (tr, arts, files, mem, rules) = try await (trReq, artReq, filesReq, memReq, rulesReq)
+            let (tr, arts, files, mem, rules, sessions) = try await (trReq, artReq, filesReq, memReq, rulesReq, topics)
             guard selectedProjectID == project.id, roomLoadID == requestID else { return }
             roomLoadError = mem == nil || rules == nil ? "无法加载记忆或群规，请检查项目目录" : nil
             transcript = tr
+            threads = sessions ?? []
             artifacts = arts
             roomFiles = files
             projectMemory = mem
@@ -474,7 +487,7 @@ public final class AppStore {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.prompt = "添加"
-        panel.message = "发送时复制到本地项目附件目录，将文件路径提供给当前引擎。每个文件最多 15 MB。"
+        panel.message = "图片作为模型输入，音频需要 Codex，其他文件提供本地副本路径。每个文件最多 15 MB。"
         guard panel.runModal() == .OK, room == activeRoomID else { return }
         for file in panel.urls where !draft.files.contains(file) {
             draft.files.append(file)
@@ -489,8 +502,8 @@ public final class AppStore {
             showToast(conflict)
             return
         }
-        if legacyCore && (!draft.files.isEmpty || steer) {
-            showToast("请重启 Core 后再发送附件或补充消息")
+        if legacyCore {
+            showToast("请升级并重启 Core 后再发送任务")
             return
         }
         findBarOpen = false
@@ -500,8 +513,11 @@ public final class AppStore {
         defer { sendingRooms.remove(roomID) }
 
         let quote = draftQuote
-        let refs = draftReferences
+        let refs = Array(Set(draftReferences + artifacts.filter { trimmed.contains($0.name) }.map(\.name))).sorted()
         let targetMember = inferTargetMember(from: trimmed)
+        let targetID = members.first { $0.name == targetMember }?.id
+        let selected = execution
+        let options = steer ? ExecutionOptions() : selected.forMember(targetMember)
         let optimisticID = "optimistic-\(UUID().uuidString)"
         let optimisticEntry = TranscriptEntry(
             id: optimisticID,
@@ -533,11 +549,17 @@ public final class AppStore {
             try await client.sendChat(
                 roomID: roomID,
                 text: trimmed,
+                memberID: steer ? nil : targetID,
                 references: refs,
                 attachments: attachmentIDs,
                 quote: quote,
-                steer: steer
+                steer: steer,
+                options: options
             )
+            if !steer {
+                if activeRoomID == roomID && execution == selected { execution.finishSend() }
+                else if savedExecution[roomID] == selected { savedExecution[roomID]?.finishSend() }
+            }
             if let proj = activeProject, proj.chatID == roomID {
                 await loadRoomDetails(project: proj)
             }
@@ -563,13 +585,14 @@ public final class AppStore {
     }
 
     var steeringConflict: String? {
+        if let stage = currentRelay?.stage, !stage.isEmpty { return "任务进行中，结束后可继续发送" }
         guard let running = runningMemberName,
               let target = members.first(where: { draftText.localizedCaseInsensitiveContains("@\($0.name)") }),
               running != target.name else { return nil }
         return "\(running) 运行中，结束后再发给 \(target.name)"
     }
 
-    private func inferTargetMember(from text: String) -> String {
+    func inferTargetMember(from text: String) -> String {
         let lower = text.lowercased()
         for member in members {
             let needle = "@\(member.name.lowercased())"
@@ -577,7 +600,34 @@ public final class AppStore {
                 return member.name
             }
         }
-        return "Lila"
+        return execution.member
+    }
+
+    func inspectTools() async throws -> ToolCatalog {
+        guard let client, let roomID = activeRoomID else { throw CoreClientError(message: "未连接") }
+        return try await client.catalog(roomID: roomID)
+    }
+
+    func createWorktree() async {
+        guard let client, let roomID = activeRoomID else { return }
+        do {
+            let project = try await client.worktree(roomID: roomID)
+            await refreshAll()
+            if activeRoomID == roomID { await selectProject(project.id) }
+        } catch { showToast(error.localizedDescription) }
+    }
+
+    func compact(_ thread: TaskThread) async {
+        guard let client, let roomID = activeRoomID, !isBusy,
+              let member = members.first(where: { $0.name == thread.Member }) else { return }
+        var options = ExecutionOptions()
+        options.topic = thread.Topic
+        options.action = "compact"
+        options.runtime = .codex
+        options.model = thread.Model
+        do {
+            try await client.sendChat(roomID: roomID, text: "", memberID: member.id, options: options)
+        } catch { showToast(error.localizedDescription) }
     }
 
     public func stopActiveChat() async {
@@ -611,7 +661,10 @@ public final class AppStore {
         do {
             try await client.turnPage(roomID: proj.chatID, memoryNote: note.isEmpty ? nil : note)
             session.pageNote = ""
+            savedExecution.removeValue(forKey: proj.chatID)
             guard selectedProjectID == proj.id else { return }
+            execution.topic = ""
+            execution.finishSend()
             turnPageOpen = false
             showToast(note.isEmpty ? "已翻篇，保留原有记忆" : "已翻篇，摘要已存入记忆")
             await loadRoomDetails(project: proj)
@@ -679,18 +732,17 @@ public final class AppStore {
         }
     }
 
-    public func resolveGate(_ gate: HumanGate, status: GateStatus, option: String, comment: String? = nil) async {
+    public func resolveGate(_ gate: HumanGate, status: GateStatus, option: String, comment: String? = nil, answers: [String: String] = [:], form: String? = nil) async {
         guard let client else { return }
         do {
             if gate.kind == .permissionApproval {
                 let health = try await client.health()
-                legacyCore = health.singleUseApproval != true
-                guard !legacyCore else {
+                guard health.singleUseApproval == true else {
                     showToast("当前 Core 不支持单次授权，请先重启 Core")
                     return
                 }
             }
-            _ = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment)
+            _ = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment, answers: answers, form: form)
             showToast(status == .approved ? "已确认并继续" : "已取消")
             await refreshAll()
         } catch {
@@ -875,6 +927,10 @@ public final class AppStore {
                 quota = p.snapshot
             }
 
+        case "context_usage":
+            if frame.roomID == activeRoomID {
+                usage = try? JSONDecoder().decode(ContextUsage.self, from: frame.payload)
+            }
         case "worker_status_changed":
             struct P: Decodable { let room_id: String; let status: WorkerStatus }
             if let p = try? JSONDecoder().decode(P.self, from: frame.payload) {
@@ -888,6 +944,7 @@ public final class AppStore {
                     relays[p.room_id] = prog
                 } else {
                     relays.removeValue(forKey: p.room_id)
+                    if p.room_id == activeRoomID { usage = nil }
                     if p.room_id == activeRoomID, let proj = activeProject {
                         Task { await loadRoomDetails(project: proj) }
                     }

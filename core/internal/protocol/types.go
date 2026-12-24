@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const Version = "0.3.0"
+
 type RuntimeKind string
 
 const (
@@ -50,6 +52,7 @@ const (
 )
 
 type HealthResponse struct {
+	ExecutionOptions  bool   `json:"execution_options"`
 	SingleUseApproval bool   `json:"single_use_approval"`
 	Status            string `json:"status"`
 	Version           string `json:"version"`
@@ -114,6 +117,8 @@ type ToolStep struct {
 }
 
 type TranscriptEntry struct {
+	Topic string `json:"topic,omitempty"`
+
 	ID         string          `json:"id"`
 	Seq        int64           `json:"seq"`
 	RoomID     string          `json:"room_id"`
@@ -192,6 +197,9 @@ type HumanGate struct {
 }
 
 type LocalAgentModel struct {
+	IsDefault    bool     `json:"is_default,omitempty"`
+	ServiceTiers []string `json:"service_tiers,omitempty"`
+
 	ID               string   `json:"id"`
 	DisplayName      string   `json:"display_name"`
 	Description      string   `json:"description,omitempty"`
@@ -243,6 +251,12 @@ type QuotaSnapshot struct {
 }
 
 type RelayProgress struct {
+	Runtime RuntimeKind `json:"runtime,omitempty"`
+	Model   string      `json:"model,omitempty"`
+	Effort  string      `json:"effort,omitempty"`
+	Tier    string      `json:"service_tier,omitempty"`
+	Stage   string      `json:"stage,omitempty"`
+
 	MemberName string `json:"member_name"`
 	WorkerID   string `json:"worker_id,omitempty"`
 }
@@ -310,6 +324,16 @@ type NewProjectRequest struct {
 }
 
 type SendChatRequest struct {
+	ForkFrom string `json:"fork_from,omitempty"`
+
+	ServiceTier   string   `json:"service_tier,omitempty"`
+	Workflow      string   `json:"workflow,omitempty"`
+	ContextAction string   `json:"context_action,omitempty"`
+	Skill         string   `json:"skill,omitempty"`
+	Images        []string `json:"-"`
+	Audio         []string `json:"-"`
+	Sequence      int64    `json:"-"`
+
 	Text             string        `json:"text"`
 	MemberID         string        `json:"member_id,omitempty"`
 	Runtime          RuntimeKind   `json:"runtime,omitempty"`
@@ -372,6 +396,9 @@ type CreateGateRequest struct {
 }
 
 type ResolveGateRequest struct {
+	Answers map[string]string `json:"answers,omitempty"`
+	Content json.RawMessage   `json:"content,omitempty"`
+
 	ExpectedVersion int64      `json:"expected_version"`
 	Status          GateStatus `json:"status"`
 	DecisionOption  string     `json:"decision_option,omitempty"`

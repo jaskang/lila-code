@@ -192,14 +192,27 @@ public final class CoreClient: Sendable {
         return response.id
     }
 
-    public func sendChat(
+    func threads(roomID: String) async throws -> [TaskThread] {
+        try await request("v1/rooms/\(roomID)/threads")
+    }
+
+    func catalog(roomID: String) async throws -> ToolCatalog {
+        try await request("v1/rooms/\(roomID)/catalog")
+    }
+
+    func worktree(roomID: String) async throws -> Project {
+        try await request("v1/rooms/\(roomID)/worktree", method: "POST", body: [String: String]())
+    }
+
+    func sendChat(
         roomID: String,
         text: String,
         memberID: String? = nil,
         references: [String] = [],
         attachments: [String] = [],
         quote: MessageQuote? = nil,
-        steer: Bool = false
+        steer: Bool = false,
+        options: ExecutionOptions = ExecutionOptions()
     ) async throws {
         struct Body: Encodable {
             let text: String
@@ -208,12 +221,17 @@ public final class CoreClient: Sendable {
             let attachments: [String]
             let quote: MessageQuote?
             let steer: Bool
+            let runtime: RuntimeKind?
+            let model, effort, service_tier, topic_id, context_action, fork_from, workflow, skill: String
         }
         struct Resp: Decodable { let ok: Bool }
         let _: Resp = try await request(
             "v1/rooms/\(roomID)/chat",
             method: "POST",
-            body: Body(text: text, member_id: memberID, references: references, attachments: attachments, quote: quote, steer: steer)
+            body: Body(text: text, member_id: memberID, references: references, attachments: attachments, quote: quote, steer: steer, runtime: options.runtime,
+                       model: options.model, effort: options.effort, service_tier: options.tier,
+                       topic_id: options.topic, context_action: options.action, fork_from: options.source,
+                       workflow: options.workflow, skill: options.skill)
         )
     }
 
@@ -251,17 +269,20 @@ public final class CoreClient: Sendable {
         return try await request("v1/gates", queryItems: q)
     }
 
-    public func resolveGate(gate: HumanGate, status: GateStatus, option: String, comment: String? = nil) async throws -> HumanGate {
+    public func resolveGate(gate: HumanGate, status: GateStatus, option: String, comment: String? = nil, answers: [String: String] = [:], form: String? = nil) async throws -> HumanGate {
+        let content = try form.map { try JSONDecoder().decode([String: AnyCodableJSON].self, from: Data($0.utf8)) }
         struct Body: Encodable {
             let expected_version: Int64
             let status: GateStatus
             let decision_option: String
             let decision_comment: String?
+            let answers: [String: String]
+            let content: [String: AnyCodableJSON]?
         }
         return try await request(
             "v1/gates/\(gate.id)/resolve",
             method: "POST",
-            body: Body(expected_version: gate.version, status: status, decision_option: option, decision_comment: comment)
+            body: Body(expected_version: gate.version, status: status, decision_option: option, decision_comment: comment, answers: answers, content: content)
         )
     }
 

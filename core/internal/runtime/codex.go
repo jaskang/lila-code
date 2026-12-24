@@ -10,19 +10,22 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jarax/lila-code/core/internal/protocol"
 )
 
 type pendingCodexApproval struct {
-	rpcID       json.RawMessage
-	method      string
-	questionIDs []string
+	rpcID         json.RawMessage
+	method        string
+	questionIDs   []string
+	permissions   any
+	denyOnly      bool
+	cancelInstead bool
 }
 
 type CodexSession struct {
 	rpc         *JsonRpcProcess
 	threadID    string
+	Effective   protocol.MemberModel
 	effort      string
 	serviceTier string
 	events      chan<- Event
@@ -56,7 +59,7 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 	}
 
 	if _, err := rpc.RequestTimeout("initialize", map[string]any{
-		"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": "0.2.0"},
+		"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": protocol.Version},
 		"capabilities": map[string]any{"experimentalApi": true},
 	}, controlRPCTimeout); err != nil {
 		rpc.Terminate()
@@ -67,7 +70,7 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 	sandbox, policy := "workspace-write", "on-request"
 	switch spec.AccessLevel {
 	case protocol.AccessReadOnly:
-		sandbox, policy = "read-only", "untrusted"
+		sandbox, policy = "read-only", "never"
 	case protocol.AccessFull:
 		sandbox, policy = "danger-full-access", "never"
 	}
@@ -87,7 +90,15 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 	var respRaw json.RawMessage
 	if spec.ResumeNativeSessionID != "" {
 		params["threadId"] = spec.ResumeNativeSessionID
-		respRaw, err = rpc.RequestTimeout("thread/resume", params, controlRPCTimeout)
+		method := "thread/resume"
+		if spec.Fork {
+			method = "thread/fork"
+		}
+		params["excludeTurns"] = true
+		if spec.DeveloperInstructions != "" {
+			params["developerInstructions"] = spec.DeveloperInstructions
+		}
+		respRaw, err = rpc.RequestTimeout(method, params, controlRPCTimeout)
 	} else {
 		if spec.DeveloperInstructions != "" {
 			params["developerInstructions"] = spec.DeveloperInstructions
@@ -100,8 +111,9 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 	}
 
 	var resp struct {
-		ThreadID string `json:"threadId"`
-		Thread   struct {
+		Model, ReasoningEffort, ServiceTier string
+		ThreadID                            string `json:"threadId"`
+		Thread                              struct {
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
@@ -110,7 +122,7 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 	if tid == "" {
 		tid = resp.ThreadID
 	}
-	if tid == "" {
+	if tid == "" && !spec.Fork {
 		tid = spec.ResumeNativeSessionID
 	}
 	if tid == "" {
@@ -118,7 +130,21 @@ func LaunchCodex(codexBin string, spec LaunchSpec, events chan<- Event) (*CodexS
 		return nil, errors.New("codex response missing thread.id")
 	}
 
+	if resp.Model != "" && spec.Model != "" && resp.Model != spec.Model {
+		rpc.Terminate()
+		return nil, fmt.Errorf("Codex 返回模型 %s，与所选 %s 不符", resp.Model, spec.Model)
+	}
+	if resp.Model == "" {
+		resp.Model = spec.Model
+	}
+	if spec.Effort != "" {
+		resp.ReasoningEffort = spec.Effort
+	}
+	if spec.ServiceTier != "" {
+		resp.ServiceTier = spec.ServiceTier
+	}
 	s := &CodexSession{
+		Effective:   protocol.MemberModel{Runtime: protocol.RuntimeCodex, Model: resp.Model, Effort: resp.ReasoningEffort, ServiceTier: resp.ServiceTier},
 		rpc:         rpc,
 		threadID:    tid,
 		effort:      spec.Effort,
@@ -145,59 +171,7 @@ func (s *CodexSession) readLoop(incoming <-chan IncomingMessage, access protocol
 			continue
 		}
 
-		if msg.Method == "item/tool/requestUserInput" {
-			var p map[string]any
-			_ = json.Unmarshal(msg.Params, &p)
-			title, summary, opts, qids := extractCodexUserInput(p)
-			reqID := uuid.NewString()
-			s.appMu.Lock()
-			s.approvals[reqID] = pendingCodexApproval{rpcID: msg.ID, method: msg.Method, questionIDs: qids}
-			s.appMu.Unlock()
-			meta, _ := json.Marshal(map[string]any{"method": msg.Method, "params": p})
-			s.events <- Event{
-				Kind:      EventApprovalRequested,
-				RequestID: reqID,
-				Title:     title,
-				Summary:   summary,
-				Options:   opts,
-				Metadata:  meta,
-			}
-		} else if strings.Contains(msg.Method, "Approval") {
-			if access == protocol.AccessReadOnly {
-				_ = s.rpc.Respond(msg.ID, map[string]any{"decision": "decline"})
-				continue
-			}
-			var p map[string]any
-			_ = json.Unmarshal(msg.Params, &p)
-			title := "Codex 权限确认"
-			if strings.Contains(msg.Method, "command") || strings.Contains(msg.Method, "Command") {
-				title = "Codex 命令执行确认"
-			} else if strings.Contains(msg.Method, "file") || strings.Contains(msg.Method, "Patch") {
-				title = "Codex 文件修改确认"
-			}
-			summary, _ := p["reason"].(string)
-			if summary == "" {
-				summary, _ = p["command"].(string)
-			}
-			if summary == "" {
-				summary = "Codex 请求授权继续执行"
-			}
-			reqID := uuid.NewString()
-			s.appMu.Lock()
-			s.approvals[reqID] = pendingCodexApproval{rpcID: msg.ID, method: msg.Method}
-			s.appMu.Unlock()
-			meta, _ := json.Marshal(map[string]any{"method": msg.Method, "params": p})
-			s.events <- Event{
-				Kind:      EventApprovalRequested,
-				RequestID: reqID,
-				Title:     title,
-				Summary:   summary,
-				Options:   []string{"允许本次", "拒绝"},
-				Metadata:  meta,
-			}
-		} else {
-			_ = s.rpc.RespondError(msg.ID, -32601, "unsupported method "+msg.Method)
-		}
+		s.handleRequest(msg, access)
 	}
 }
 
@@ -205,6 +179,16 @@ func (s *CodexSession) handleNotification(method string, params json.RawMessage)
 	var p map[string]any
 	_ = json.Unmarshal(params, &p)
 	switch method {
+	case "thread/tokenUsage/updated":
+		var u struct {
+			TokenUsage struct {
+				Last               struct{ TotalTokens int64 }
+				ModelContextWindow int64
+			}
+		}
+		if json.Unmarshal(params, &u) == nil {
+			s.events <- Event{Kind: EventUsage, Used: u.TokenUsage.Last.TotalTokens, Window: u.TokenUsage.ModelContextWindow}
+		}
 	case "turn/started":
 		var tid string
 		if turn, ok := p["turn"].(map[string]any); ok {
@@ -225,6 +209,11 @@ func (s *CodexSession) handleNotification(method string, params json.RawMessage)
 		if turn, ok := p["turn"].(map[string]any); ok {
 			if st, ok := turn["status"].(string); ok && st != "" {
 				status = st
+			}
+		}
+		if turn, ok := p["turn"].(map[string]any); ok && status == "failed" {
+			if e, ok := turn["error"].(map[string]any); ok {
+				status += fmt.Sprint(": ", e["message"])
 			}
 		}
 		s.events <- Event{Kind: EventTurnCompleted, Reason: status}
@@ -249,25 +238,40 @@ func (s *CodexSession) handleNotification(method string, params json.RawMessage)
 		if method == "item/started" {
 			status = "running"
 		}
+
 		callID, _ := item["id"].(string)
 		label, detail := CleanToolSummary(itemType, p)
+		detail = toolDetail(item, detail)
 		if callID == "" {
 			callID = label + "::" + detail
 		}
+		if item["status"] == "failed" || item["status"] == "declined" {
+			status = "error"
+		}
+		var evidence string
+		if itemType == "commandExecution" && method == "item/completed" {
+			if code, ok := item["exitCode"].(float64); ok {
+				if code != 0 {
+					status = "error"
+				}
+				evidence = fmt.Sprintf("exit %.0f · %v", code, item["command"])
+			}
+		}
 		s.events <- Event{
-			Kind:       EventToolActivity,
-			ToolCallID: callID,
-			ToolLabel:  label,
-			ToolDetail: detail,
-			ToolStatus: status,
+			CommandResult: evidence,
+			Kind:          EventToolActivity,
+			ToolCallID:    callID,
+			ToolLabel:     label,
+			ToolDetail:    detail,
+			ToolStatus:    status,
 		}
 	}
 }
 
 func (s *CodexSession) NativeSessionID() string { return s.threadID }
 
-func (s *CodexSession) SendPrompt(ctx context.Context, prompt string, steer bool) error {
-	input := []map[string]string{{"type": "text", "text": prompt}}
+func (s *CodexSession) SendPrompt(ctx context.Context, prompt Input, steer bool) error {
+	input := codexInput(prompt)
 	if steer {
 		s.turnMu.Lock()
 		tid := s.activeTurnID
@@ -280,6 +284,7 @@ func (s *CodexSession) SendPrompt(ctx context.Context, prompt string, steer bool
 			})
 			return err
 		}
+		return errors.New("Codex 当前没有可补充的任务")
 	}
 
 	payload := map[string]any{
@@ -289,7 +294,7 @@ func (s *CodexSession) SendPrompt(ctx context.Context, prompt string, steer bool
 	if s.effort != "" {
 		payload["effort"] = s.effort
 	}
-	if s.serviceTier != "" && s.serviceTier != "default" {
+	if s.serviceTier != "" {
 		payload["serviceTierForTurn"] = s.serviceTier
 	}
 	respRaw, err := s.rpc.Request(ctx, "turn/start", payload)
@@ -335,30 +340,28 @@ func (s *CodexSession) RespondApproval(requestID string, decision ApprovalDecisi
 		return fmt.Errorf("unknown codex approval %s", requestID)
 	}
 
-	if pending.method == "item/tool/requestUserInput" {
-		answer := "Approved"
+	switch pending.method {
+	case "item/tool/requestUserInput":
+		return s.rpc.Respond(pending.rpcID, questionResponse(pending.questionIDs, decision))
+	case "item/permissions/requestApproval":
+		permissions := pending.permissions
+		if !decision.Approved || permissions == nil {
+			permissions = map[string]any{}
+		}
+		return s.rpc.Respond(pending.rpcID, map[string]any{"permissions": permissions, "scope": "turn"})
+	case "mcpServer/elicitation/request":
+		action := "decline"
 		if decision.Approved {
-			if decision.OptionID != "" && decision.Comment != "" {
-				answer = decision.OptionID + ": " + decision.Comment
-			} else if decision.OptionID != "" {
-				answer = decision.OptionID
-			} else if decision.Comment != "" {
-				answer = decision.Comment
-			}
-		} else if decision.Comment != "" {
-			answer = decision.Comment
-		} else {
-			answer = "Declined"
+			action = "accept"
 		}
-		answers := make(map[string]any, len(pending.questionIDs))
-		for _, qid := range pending.questionIDs {
-			answers[qid] = map[string]any{"answers": []string{answer}}
-		}
-		return s.rpc.Respond(pending.rpcID, map[string]any{"answers": answers})
+		return s.rpc.Respond(pending.rpcID, map[string]any{"action": action, "content": decision.Content, "_meta": nil})
 	}
 
 	dec := "decline"
-	if decision.Approved {
+	if pending.cancelInstead {
+		dec = "cancel"
+	}
+	if decision.Approved && !pending.denyOnly {
 		dec = "accept"
 	}
 	if pending.method == "execCommandApproval" || pending.method == "applyPatchApproval" {

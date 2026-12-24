@@ -171,7 +171,7 @@ func probeCodexRPC(bin string) ([]protocol.LocalAgentModel, string, error) {
 		"id":      1,
 		"method":  "initialize",
 		"params": map[string]any{
-			"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": "0.2.0"},
+			"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": protocol.Version},
 			"capabilities": map[string]any{"experimentalApi": true},
 		},
 	})
@@ -213,6 +213,17 @@ func probeCodexRPC(bin string) ([]protocol.LocalAgentModel, string, error) {
 							continue
 						}
 						mid, _ := item["id"].(string)
+						isDefault, _ := item["isDefault"].(bool)
+						var tiers []string
+						if list, ok := item["serviceTiers"].([]any); ok {
+							for _, v := range list {
+								tier, _ := v.(map[string]any)
+								if id, _ := tier["id"].(string); id != "" && id != "default" {
+									tiers = append(tiers, id)
+								}
+							}
+						}
+
 						if mid == "" {
 							continue
 						}
@@ -233,7 +244,7 @@ func probeCodexRPC(bin string) ([]protocol.LocalAgentModel, string, error) {
 							}
 						}
 						models = append(models, protocol.LocalAgentModel{
-							ID:               mid,
+							ID: mid, IsDefault: isDefault, ServiceTiers: tiers,
 							DisplayName:      disp,
 							Description:      strings.TrimSpace(desc),
 							SupportedEfforts: efforts,
@@ -369,7 +380,7 @@ func collectCodexQuota(bin string) protocol.RuntimeQuota {
 	write(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "initialize",
 		"params": map[string]any{
-			"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": "0.2.0"},
+			"clientInfo":   map[string]any{"name": "lila-code", "title": "Lila Code", "version": protocol.Version},
 			"capabilities": map[string]any{"experimentalApi": true},
 		},
 	})

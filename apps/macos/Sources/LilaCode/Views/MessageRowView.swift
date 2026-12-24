@@ -127,6 +127,9 @@ private struct UserBubbleRow: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 1) {
             VStack(alignment: .leading, spacing: 6) {
+                if let topic = entry.topic, !topic.isEmpty {
+                    Label(topic, systemImage: "bubble.left.and.bubble.right").font(.caption).foregroundStyle(.secondary)
+                }
                 if let quote = entry.metadata?.quote {
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 1)
@@ -474,11 +477,16 @@ public struct ExecutionTraceView: View {
                                     .lineLimit(1)
                             }
                             if let detail = step.detail, !detail.isEmpty {
-                                Text(detail)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(Radix.textSecondary.color)
-                                    .lineLimit(1)
-                                    .padding(.leading, 18)
+                                DisclosureGroup {
+                                    ScrollView([.vertical, .horizontal]) {
+                                        Text(verbatim: detail).textSelection(.enabled)
+                                    }.frame(maxHeight: 240)
+                                } label: {
+                                    Text(verbatim: detail).lineLimit(1)
+                                }
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(Radix.textSecondary.color)
+                                .padding(.leading, 18)
                             }
                         }
                     }
@@ -501,6 +509,14 @@ public struct ExecutionTraceView: View {
 public struct ConfirmationCardView: View {
     public let gate: HumanGate
     @Environment(AppStore.self) private var store
+    @State private var answers: [String: String] = [:]
+    @State private var form = "{}"
+    private var questions: [GateForm.Question] { gate.metadata?.questions ?? [] }
+    private var submitTitle: String {
+        if !questions.isEmpty { return "提交回答" }
+        if gate.metadata?.method == "item/permissions/requestApproval" { return "允许本轮" }
+        return gate.kind == .permissionApproval ? "允许本次" : "确认执行"
+    }
     @State private var commentOpen = false
     @State private var comment = ""
     @State private var submitting = false
@@ -519,12 +535,30 @@ public struct ConfirmationCardView: View {
                 Spacer()
             }
 
-            if !gate.summary.isEmpty {
-                Text(gate.summary)
+            ForEach(questions) { question in
+                let reply = Binding(get: { answers[question.id] ?? "" }, set: { answers[question.id] = $0 })
+                Text(question.question).font(.body)
+                if question.isSecret == true {
+                    SecureField("输入回答", text: reply)
+                } else {
+                    ForEach(question.options ?? [], id: \.label) { option in
+                        Button { reply.wrappedValue = option.label } label: {
+                            Label(option.label, systemImage: reply.wrappedValue == option.label ? "checkmark.circle.fill" : "circle")
+                        }.buttonStyle(.plain)
+                        if let detail = option.description { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    TextField("输入回答", text: reply)
+                }
+            }
+            if questions.isEmpty && !gate.summary.isEmpty {
+                Text(gate.summary).textSelection(.enabled)
                     .font(.system(size: 13))
                     .foregroundStyle(Radix.textSecondary.color)
             }
 
+            if gate.metadata?.mode == "form" {
+                TextField("JSON 对象", text: $form, axis: .vertical).textFieldStyle(.roundedBorder)
+            }
             if !gate.artifactRefs.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(gate.artifactRefs, id: \.self) { ref in
@@ -585,18 +619,18 @@ public struct ConfirmationCardView: View {
                     }
                 }
                 .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                .disabled(submitting || (gate.kind == .permissionApproval && store.legacyCore))
+                .disabled(submitting)
 
-                Button(gate.kind == .permissionApproval ? "允许本次" : "确认执行") {
+                Button(submitTitle) {
                     AppleHaptics.commit()
                     Task {
                         submitting = true
-                        await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment)
+                        await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment, answers: answers, form: gate.metadata?.mode == "form" ? form : nil)
                         submitting = false
                     }
                 }
                 .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                .disabled(submitting || (gate.kind == .permissionApproval && (store.legacyCore || gate.options == ["拒绝"])))
+                .disabled(submitting || questions.contains { answers[$0.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } || (gate.kind == .permissionApproval && gate.options == ["拒绝"]))
             }
         }
         .padding(14)

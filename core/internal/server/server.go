@@ -46,6 +46,30 @@ func New(svc *service.CoreService) http.Handler {
 	v1.HandleFunc("PUT /v1/projects/{id}/settings", s.handlePutProjectSettings)
 
 	v1.HandleFunc("GET /v1/rooms/{id}/transcript", s.handleTranscript)
+	v1.HandleFunc("GET /v1/rooms/{id}/threads", func(w http.ResponseWriter, r *http.Request) {
+		result, err := s.svc.Threads(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, result)
+	})
+	v1.HandleFunc("GET /v1/rooms/{id}/catalog", func(w http.ResponseWriter, r *http.Request) {
+		result, err := s.svc.Catalog(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, result)
+	})
+	v1.HandleFunc("POST /v1/rooms/{id}/worktree", func(w http.ResponseWriter, r *http.Request) {
+		result, err := s.svc.Worktree(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 201, result)
+	})
 	v1.HandleFunc("POST /v1/rooms/{id}/chat", s.handleSendChat)
 	v1.HandleFunc("DELETE /v1/rooms/{id}/chat", s.handleStopChat)
 	v1.HandleFunc("POST /v1/rooms/{id}/turn-page", s.handleTurnPage)

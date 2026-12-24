@@ -421,6 +421,7 @@ func (s *Store) DeleteProject(id string) error {
 	if overview != 0 {
 		return errors.New("个人助理 Lila 不可删除")
 	}
+	_, _ = s.db.Exec("DELETE FROM app_kv WHERE key = ?", "threads."+chatID)
 	_, _ = s.db.Exec("DELETE FROM worker_sessions WHERE room_id = ?", chatID)
 	_, _ = s.db.Exec("DELETE FROM artifacts WHERE room_id = ?", chatID)
 	_, _ = s.db.Exec("DELETE FROM human_gates WHERE room_id = ?", chatID)
@@ -664,6 +665,7 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 	defer rows.Close()
 
 	entries := make([]protocol.TranscriptEntry, 0)
+	topic := ""
 	lastMsgIdxByWorker := make(map[string]int)
 
 	for rows.Next() {
@@ -676,6 +678,7 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 
 		switch evType {
 		case "turn_page":
+			topic = ""
 			var p struct {
 				Summary string `json:"summary"`
 			}
@@ -700,19 +703,21 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 
 		case "user_message":
 			var p struct {
-				Text     string          `json:"text"`
-				Metadata json.RawMessage `json:"metadata"`
+				Topic, Action string
+				Text          string          `json:"text"`
+				Metadata      json.RawMessage `json:"metadata"`
 			}
 			_ = json.Unmarshal([]byte(raw), &p)
+			topic = p.Topic
+			kind := "message"
+			if p.Action == "compact" {
+				kind = "compact"
+			}
 			clear(lastMsgIdxByWorker)
-			entries = append(entries, protocol.TranscriptEntry{
-				ID:        fmt.Sprintf("ev-%d", seq),
-				Seq:       seq,
-				RoomID:    roomID,
-				Author:    "你",
+			entries = append(entries, protocol.TranscriptEntry{Topic: topic, ID: fmt.Sprintf("ev-%d", seq), Seq: seq, RoomID: roomID, Author: "你",
 				Role:      "user",
 				Text:      p.Text,
-				EntryKind: "message",
+				EntryKind: kind,
 				Metadata:  p.Metadata,
 				CreatedAt: ts,
 			})
@@ -736,12 +741,12 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 			} else {
 				idx := len(entries)
 				entries = append(entries, protocol.TranscriptEntry{
-					ID:        fmt.Sprintf("ev-%d", seq),
-					Seq:       seq,
-					RoomID:    roomID,
-					WorkerID:  p.WorkerID,
-					Author:    p.Author,
-					Role:      "assistant",
+					ID:       fmt.Sprintf("ev-%d", seq),
+					Seq:      seq,
+					RoomID:   roomID,
+					WorkerID: p.WorkerID,
+					Author:   p.Author,
+					Role:     "assistant", Topic: topic,
 					Text:      p.Chunk,
 					IsThought: p.IsThought,
 					EntryKind: "message",
@@ -806,7 +811,7 @@ func (s *Store) ListTranscript(roomID string) ([]protocol.TranscriptEntry, error
 			delete(lastMsgIdxByWorker, p.WorkerID)
 		}
 	}
-	return entries, nil
+	return entries, rows.Err()
 }
 
 // --- Artifacts ---

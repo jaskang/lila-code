@@ -152,7 +152,7 @@ public struct ChatPaneView: View {
 
             if store.connected && store.legacyCore {
                 HStack {
-                    Text("旧版 Core 暂不支持单次授权、附件、补充消息和翻篇。请在任务结束后重启 Core。")
+                    Text("当前 Core 不支持任务设置，请在任务结束后升级并重启 Core。")
                     Spacer()
                     Button("重新检测") { Task { await store.refreshAll() } }
                 }.font(.callout).padding(8).background(Radix.amber3.color)
@@ -504,7 +504,7 @@ private struct MembersPopover: View {
             ForEach(store.members) { m in
                 let preferred: RuntimeKind = m.name.lowercased() == "codex" ? .codex : .agy
                 let configured = store.localAgents.first { $0.runtime == preferred }
-                let engine = configured?.available == true ? configured : (store.localAgents.first { $0.available } ?? configured)
+                let engine = m.lead && configured?.available != true ? store.localAgents.first { $0.available } : configured
                 let ready = engine?.available == true
                 HStack(spacing: 10) {
                     MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 24)

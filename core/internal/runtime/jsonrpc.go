@@ -15,6 +15,7 @@ import (
 )
 
 type IncomingMessage struct {
+	PromptResult    json.RawMessage
 	IsServerRequest bool
 	IsClosed        bool
 	ID              json.RawMessage
@@ -28,13 +29,17 @@ type JsonRpcProcess struct {
 	stdin    io.WriteCloser
 	writeMu  sync.Mutex
 	nextID   atomic.Int64
-	pending  map[string]chan rpcReply
+	pending  map[string]pendingRequest
 	pendMu   sync.Mutex
 	incoming chan IncomingMessage
 	done     chan struct{}
 	closeOne sync.Once
 }
 
+type pendingRequest struct {
+	method string
+	reply  chan rpcReply
+}
 type rpcReply struct {
 	Result json.RawMessage
 	Err    error
@@ -74,7 +79,7 @@ func SpawnJsonRpc(cmd *exec.Cmd) (*JsonRpcProcess, <-chan IncomingMessage, error
 	p := &JsonRpcProcess{
 		cmd:      cmd,
 		stdin:    stdin,
-		pending:  make(map[string]chan rpcReply),
+		pending:  make(map[string]pendingRequest),
 		incoming: make(chan IncomingMessage, 256),
 		done:     make(chan struct{}),
 	}
@@ -142,7 +147,8 @@ func (p *JsonRpcProcess) handleLine(line string) {
 	if hasID {
 		key := string(msg.ID)
 		p.pendMu.Lock()
-		ch, ok := p.pending[key]
+		request, ok := p.pending[key]
+		ch := request.reply
 		if ok {
 			delete(p.pending, key)
 		}
@@ -151,6 +157,11 @@ func (p *JsonRpcProcess) handleLine(line string) {
 			if msg.Error != nil {
 				ch <- rpcReply{Err: fmt.Errorf("rpc error %d: %s", msg.Error.Code, msg.Error.Message)}
 			} else {
+				// ACP delivers the final response after all session/update notifications.
+				// Preserve that ordering even when the RPC waiter runs before the event pump.
+				if request.method == "session/prompt" {
+					p.incoming <- IncomingMessage{PromptResult: msg.Result}
+				}
 				ch <- rpcReply{Result: msg.Result}
 			}
 		}
@@ -161,7 +172,7 @@ func (p *JsonRpcProcess) failAllPending(err error) {
 	p.pendMu.Lock()
 	defer p.pendMu.Unlock()
 	for k, ch := range p.pending {
-		ch <- rpcReply{Err: err}
+		ch.reply <- rpcReply{Err: err}
 		delete(p.pending, k)
 	}
 }
@@ -184,7 +195,7 @@ func (p *JsonRpcProcess) Request(ctx context.Context, method string, params any)
 	ch := make(chan rpcReply, 1)
 
 	p.pendMu.Lock()
-	p.pending[key] = ch
+	p.pending[key] = pendingRequest{method, ch}
 	p.pendMu.Unlock()
 
 	req := map[string]any{

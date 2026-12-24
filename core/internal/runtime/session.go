@@ -15,7 +15,13 @@ type McpServerSpec struct {
 	Env     map[string]string
 }
 
+type Input struct {
+	Text             string
+	Images, Audio    []string
+	Skill, SkillPath string
+}
 type LaunchSpec struct {
+	Fork                  bool
 	Cwd                   string
 	Model                 string
 	Effort                string
@@ -27,6 +33,8 @@ type LaunchSpec struct {
 }
 
 type ApprovalDecision struct {
+	Answers  map[string]string
+	Content  json.RawMessage
 	Approved bool
 	OptionID string
 	Comment  string
@@ -39,28 +47,31 @@ const (
 	EventToolActivity      EventKind = "tool_activity"
 	EventApprovalRequested EventKind = "approval_requested"
 	EventTurnCompleted     EventKind = "turn_completed"
+	EventUsage             EventKind = "usage"
 	EventExited            EventKind = "exited"
 )
 
 type Event struct {
-	Kind       EventKind
-	Chunk      string
-	IsThought  bool
-	ToolCallID string
-	ToolLabel  string
-	ToolDetail string
-	ToolStatus string // "running" | "done" | "error"
-	RequestID  string
-	Title      string
-	Summary    string
-	Options    []string
-	Metadata   json.RawMessage
-	Reason     string
+	Used, Window  int64
+	Kind          EventKind
+	Chunk         string
+	IsThought     bool
+	CommandResult string
+	ToolCallID    string
+	ToolLabel     string
+	ToolDetail    string
+	ToolStatus    string // "running" | "done" | "error"
+	RequestID     string
+	Title         string
+	Summary       string
+	Options       []string
+	Metadata      json.RawMessage
+	Reason        string
 }
 
 type Session interface {
 	NativeSessionID() string
-	SendPrompt(ctx context.Context, prompt string, steer bool) error
+	SendPrompt(ctx context.Context, prompt Input, steer bool) error
 	Interrupt() error
 	RespondApproval(requestID string, decision ApprovalDecision) error
 	Close() error

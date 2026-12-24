@@ -2,9 +2,12 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -48,7 +51,7 @@ func LaunchAgy(agyBin string, spec LaunchSpec, events chan<- Event) (*AgySession
 
 	if _, err := rpc.RequestTimeout("initialize", map[string]any{
 		"protocolVersion": 1,
-		"clientInfo":      map[string]any{"name": "lila-code", "version": "0.2.0"},
+		"clientInfo":      map[string]any{"name": "lila-code", "version": protocol.Version},
 		"clientCapabilities": map[string]any{
 			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
 			"terminal": false,
@@ -113,10 +116,14 @@ func LaunchAgy(agyBin string, spec LaunchSpec, events chan<- Event) (*AgySession
 	}
 
 	if spec.Model != "" {
-		_, _ = rpc.RequestTimeout("session/set_model", map[string]any{
+		_, err = rpc.RequestTimeout("session/set_model", map[string]any{
 			"sessionId": sid,
 			"modelId":   spec.Model,
 		}, controlRPCTimeout)
+	}
+	if err != nil {
+		rpc.Terminate()
+		return nil, fmt.Errorf("设置 Antigravity 模型失败: %w", err)
 	}
 	mode := "default"
 	switch spec.AccessLevel {
@@ -125,11 +132,15 @@ func LaunchAgy(agyBin string, spec LaunchSpec, events chan<- Event) (*AgySession
 	case protocol.AccessFull:
 		mode = "auto"
 	}
-	_, _ = rpc.RequestTimeout("session/set_mode", map[string]any{
+	_, err = rpc.RequestTimeout("session/set_mode", map[string]any{
 		"sessionId": sid,
 		"modeId":    mode,
 	}, controlRPCTimeout)
 
+	if err != nil && spec.AccessLevel == protocol.AccessReadOnly {
+		rpc.Terminate()
+		return nil, fmt.Errorf("无法启用只读模式: %w", err)
+	}
 	s := &AgySession{
 		rpc:       rpc,
 		sessionID: sid,
@@ -150,6 +161,15 @@ func (s *AgySession) readLoop(incoming <-chan IncomingMessage, access protocol.A
 			}
 			s.events <- Event{Kind: EventExited, Reason: reason}
 			return
+		}
+		if msg.PromptResult != nil {
+			var resp struct{ StopReason string }
+			_ = json.Unmarshal(msg.PromptResult, &resp)
+			if resp.StopReason == "" {
+				resp.StopReason = "completed"
+			}
+			s.events <- Event{Kind: EventTurnCompleted, Reason: resp.StopReason}
+			continue
 		}
 		if !msg.IsServerRequest {
 			if msg.Method == "session/update" {
@@ -254,23 +274,20 @@ func (s *AgySession) handleUpdate(params json.RawMessage) {
 
 func (s *AgySession) NativeSessionID() string { return s.sessionID }
 
-func (s *AgySession) SendPrompt(ctx context.Context, prompt string, _ bool) error {
-	respRaw, err := s.rpc.Request(ctx, "session/prompt", map[string]any{
+func (s *AgySession) SendPrompt(ctx context.Context, prompt Input, _ bool) error {
+	blocks := []map[string]string{{"type": "text", "text": prompt.Text}}
+	for _, path := range prompt.Images {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		blocks = append(blocks, map[string]string{"type": "image", "mimeType": http.DetectContentType(data), "data": base64.StdEncoding.EncodeToString(data)})
+	}
+	_, err := s.rpc.Request(ctx, "session/prompt", map[string]any{
 		"sessionId": s.sessionID,
-		"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+		"prompt":    blocks,
 	})
-	if err != nil {
-		return err
-	}
-	var resp struct {
-		StopReason string `json:"stopReason"`
-	}
-	_ = json.Unmarshal(respRaw, &resp)
-	if resp.StopReason == "" {
-		resp.StopReason = "completed"
-	}
-	s.events <- Event{Kind: EventTurnCompleted, Reason: resp.StopReason}
-	return nil
+	return err
 }
 
 func (s *AgySession) Interrupt() error {
