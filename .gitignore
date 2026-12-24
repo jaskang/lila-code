@@ -1,6 +1,6 @@
-target/
-dist/
-.nsh/
+bin/
+apps/macos/.build/
+apps/macos/.swiftpm/
 .lila-dev/
 *.db
 *.db-shm

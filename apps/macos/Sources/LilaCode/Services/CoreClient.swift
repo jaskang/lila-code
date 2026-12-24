@@ -1,0 +1,311 @@
+import Foundation
+
+public struct CoreClientError: LocalizedError, Sendable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+public struct EventFrame: Decodable, Sendable {
+    public let seq: Int64
+    public let roomID: String?
+    public let type: String
+    public let payload: Data
+
+    enum CodingKeys: String, CodingKey {
+        case seq, type, payload
+        case roomID = "room_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decode(Int64.self, forKey: .seq)
+        roomID = try c.decodeIfPresent(String.self, forKey: .roomID)
+        type = try c.decode(String.self, forKey: .type)
+        // Re-encode dynamic JSON payload as Data for typed per-event decoding
+        if let rawObj = try? c.decode(AnyCodableJSON.self, forKey: .payload) {
+            payload = (try? JSONEncoder().encode(rawObj)) ?? Data()
+        } else {
+            payload = Data()
+        }
+    }
+}
+
+private enum AnyCodableJSON: Codable {
+    case object([String: AnyCodableJSON])
+    case array([AnyCodableJSON])
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([AnyCodableJSON].self) { self = .array(a) }
+        else if let o = try? c.decode([String: AnyCodableJSON].self) { self = .object(o) }
+        else { self = .null }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let b): try c.encode(b)
+        case .number(let n): try c.encode(n)
+        case .string(let s): try c.encode(s)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        }
+    }
+}
+
+/// Pure async/await HTTP + WebSocket client for the local Go `lila-core` daemon.
+public final class CoreClient: Sendable {
+    private let baseURL: URL
+    private let token: String
+    private let session: URLSession
+
+    public init(baseURL: URL = CoreDaemon.baseURL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 30
+        self.session = URLSession(configuration: cfg)
+    }
+
+    private func request<T: Decodable>(
+        _ path: String,
+        method: String = "GET",
+        queryItems: [URLQueryItem] = [],
+        body: (any Encodable)? = nil
+    ) async throws -> T {
+        var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        if !queryItems.isEmpty {
+            comps.queryItems = queryItems
+        }
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = method
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONEncoder().encode(AnyEncodableBox(body))
+        }
+
+        let (data, resp) = try await session.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            if let errObj = try? JSONDecoder().decode([String: String].self, from: data),
+               let msg = errObj["error"], !msg.isEmpty {
+                throw CoreClientError(message: msg)
+            }
+            let raw = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
+            throw CoreClientError(message: raw)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    public func health() async throws -> HealthResponse {
+        try await request("health")
+    }
+
+    public func workspace() async throws -> WorkspaceSnapshot {
+        try await request("v1/workspace")
+    }
+
+    public func search(_ query: String) async throws -> [WorkspaceSearchHit] {
+        try await request("v1/workspace/search", queryItems: [URLQueryItem(name: "q", value: query)])
+    }
+
+    public func addProject(name: String? = nil, rootPath: String? = nil, createIfMissing: Bool = false) async throws -> Project {
+        struct Body: Encodable {
+            let name: String?
+            let root_path: String?
+            let create_if_missing: Bool
+        }
+        return try await request("v1/workspace/projects", method: "POST", body: Body(name: name, root_path: rootPath, create_if_missing: createIfMissing))
+    }
+
+    public func renameProject(id: String, name: String) async throws -> Project {
+        try await request("v1/projects/\(id)", method: "PATCH", body: ["name": name])
+    }
+
+    public func deleteProject(id: String) async throws {
+        let _: [String: String] = try await request("v1/projects/\(id)", method: "DELETE")
+    }
+
+    public func projectMemory(projectID: String) async throws -> ProjectFileResponse {
+        try await request("v1/projects/\(projectID)/memory")
+    }
+
+    public func saveProjectMemory(projectID: String, content: String) async throws -> ProjectFileResponse {
+        try await request("v1/projects/\(projectID)/memory", method: "PUT", body: ["content": content])
+    }
+
+    public func projectRules(projectID: String) async throws -> ProjectFileResponse {
+        try await request("v1/projects/\(projectID)/rules")
+    }
+
+    public func saveProjectRules(projectID: String, content: String) async throws -> ProjectFileResponse {
+        try await request("v1/projects/\(projectID)/rules", method: "PUT", body: ["content": content])
+    }
+
+    public func workspaceFile(projectID: String, path: String) async throws -> ProjectFileResponse {
+        try await request("v1/projects/\(projectID)/file", queryItems: [URLQueryItem(name: "path", value: path)])
+    }
+
+    public func updateProjectSettings(projectID: String, name: String? = nil, asanaProject: String? = nil, preferredIDE: String? = nil) async throws {
+        struct Body: Encodable {
+            let name: String?
+            let asana_project: String?
+            let preferred_ide: String?
+        }
+        struct Resp: Decodable { let project_id: String }
+        let _: Resp = try await request(
+            "v1/projects/\(projectID)/settings",
+            method: "PUT",
+            body: Body(name: name, asana_project: asanaProject, preferred_ide: preferredIDE)
+        )
+    }
+
+    public func transcript(roomID: String) async throws -> [TranscriptEntry] {
+        try await request("v1/rooms/\(roomID)/transcript")
+    }
+
+    public func sendChat(
+        roomID: String,
+        text: String,
+        memberID: String? = nil,
+        references: [String] = [],
+        quote: MessageQuote? = nil,
+        steer: Bool = false
+    ) async throws {
+        struct Body: Encodable {
+            let text: String
+            let member_id: String?
+            let references: [String]
+            let quote: MessageQuote?
+            let steer: Bool
+        }
+        struct Resp: Decodable { let ok: Bool }
+        let _: Resp = try await request(
+            "v1/rooms/\(roomID)/chat",
+            method: "POST",
+            body: Body(text: text, member_id: memberID, references: references, quote: quote, steer: steer)
+        )
+    }
+
+    public func stopChat(roomID: String) async throws {
+        struct Resp: Decodable { let ok: Bool }
+        let _: Resp = try await request("v1/rooms/\(roomID)/chat", method: "DELETE")
+    }
+
+    public func turnPage(roomID: String, memoryNote: String? = nil) async throws {
+        struct Body: Encodable { let memory_note: String? }
+        struct Resp: Decodable { let ok: Bool }
+        let _: Resp = try await request("v1/rooms/\(roomID)/turn-page", method: "POST", body: Body(memory_note: memoryNote))
+    }
+
+    public func roomFiles(roomID: String, query: String = "") async throws -> [RepoFileEntry] {
+        try await request("v1/rooms/\(roomID)/files", queryItems: [URLQueryItem(name: "q", value: query)])
+    }
+
+    public func artifacts(roomID: String) async throws -> [ArtifactSummary] {
+        try await request("v1/rooms/\(roomID)/artifacts")
+    }
+
+    public func artifactVersions(roomID: String, name: String) async throws -> [ArtifactVersionSummary] {
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        return try await request("v1/rooms/\(roomID)/artifacts/\(enc)/versions")
+    }
+
+    public func readArtifact(roomID: String, name: String, version: Int64? = nil) async throws -> ArtifactVersion {
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let q = version.map { [URLQueryItem(name: "version", value: String($0))] } ?? []
+        return try await request("v1/rooms/\(roomID)/artifacts/\(enc)", queryItems: q)
+    }
+
+    public func gates(roomID: String? = nil, pendingOnly: Bool = false) async throws -> [HumanGate] {
+        var q = [URLQueryItem(name: "pending_only", value: pendingOnly ? "true" : "false")]
+        if let roomID { q.append(URLQueryItem(name: "room_id", value: roomID)) }
+        return try await request("v1/gates", queryItems: q)
+    }
+
+    public func resolveGate(gate: HumanGate, status: GateStatus, option: String, comment: String? = nil) async throws -> HumanGate {
+        struct Body: Encodable {
+            let expected_version: Int64
+            let status: GateStatus
+            let decision_option: String
+            let decision_comment: String?
+        }
+        return try await request(
+            "v1/gates/\(gate.id)/resolve",
+            method: "POST",
+            body: Body(expected_version: gate.version, status: status, decision_option: option, decision_comment: comment)
+        )
+    }
+
+    public func localAgents(refresh: Bool = false) async throws -> [LocalAgentStatus] {
+        try await request("v1/local-agents", queryItems: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [])
+    }
+
+    public func quota(refresh: Bool = false) async throws -> QuotaSnapshot {
+        try await request("v1/quota", queryItems: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [])
+    }
+
+    public func appSettings() async throws -> AppSettingsResponse {
+        try await request("v1/settings/app")
+    }
+
+    public func updateAppSettings(
+        agyBin: String? = nil,
+        codexBin: String? = nil,
+        preferredIDE: String? = nil,
+        asanaEnabled: Bool? = nil,
+        asanaWorkspace: String? = nil,
+        githubEnabled: Bool? = nil
+    ) async throws -> AppSettingsResponse {
+        struct Body: Encodable {
+            let agy_bin: String?
+            let codex_bin: String?
+            let preferred_ide: String?
+            let asana_enabled: Bool?
+            let asana_workspace: String?
+            let github_enabled: Bool?
+        }
+        return try await request(
+            "v1/settings/app",
+            method: "PUT",
+            body: Body(
+                agy_bin: agyBin,
+                codex_bin: codexBin,
+                preferred_ide: preferredIDE,
+                asana_enabled: asanaEnabled,
+                asana_workspace: asanaWorkspace,
+                github_enabled: githubEnabled
+            )
+        )
+    }
+
+    public func webSocketURL(afterSeq: Int64) -> URL {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("v1/ws"), resolvingAgainstBaseURL: false)!
+        comps.scheme = "ws"
+        comps.queryItems = [
+            URLQueryItem(name: "after_seq", value: String(afterSeq)),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps.url!
+    }
+}
+
+private struct AnyEncodableBox: Encodable {
+    let value: any Encodable
+    init(_ value: any Encodable) { self.value = value }
+    func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
+    }
+}

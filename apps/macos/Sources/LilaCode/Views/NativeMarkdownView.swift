@@ -1,0 +1,802 @@
+import AppKit
+import SwiftUI
+
+/// Pure AppKit TextKit 2 + SwiftUI native Markdown renderer — zero WebView!
+/// Features:
+/// - Rich native CoreText prose (headings with optical kerning, lists, blockquotes, fenced code, inline code, bold/italic, clickable .md links)
+/// - Full cross-paragraph text selection at 120Hz + floating frosted `NSPopover` (`↩ 引用` | `复制`)
+/// - Native Radix-styled GFM Markdown tables (with `<br>` line breaks, inline formatting, column alignment, horizontal scroll) & clean `---` dividers
+public struct NativeMarkdownView: View {
+    public let markdown: String
+    public let fontSize: CGFloat
+    public let onOpenLink: (URL) -> Void
+    public let onQuoteSelection: (String) -> Void
+
+    public init(
+        markdown: String,
+        fontSize: CGFloat = 14,
+        onOpenLink: @escaping (URL) -> Void,
+        onQuoteSelection: @escaping (String) -> Void
+    ) {
+        self.markdown = markdown
+        self.fontSize = fontSize
+        self.onOpenLink = onOpenLink
+        self.onQuoteSelection = onQuoteSelection
+    }
+
+    public var body: some View {
+        let blocks = MarkdownBlockParser.parse(markdown)
+        if blocks.count == 1, case .prose(let text) = blocks[0] {
+            NativeProseTextView(
+                markdown: text,
+                fontSize: fontSize,
+                onOpenLink: onOpenLink,
+                onQuoteSelection: onQuoteSelection
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    switch block {
+                    case .prose(let text):
+                        NativeProseTextView(
+                            markdown: text,
+                            fontSize: fontSize,
+                            onOpenLink: onOpenLink,
+                            onQuoteSelection: onQuoteSelection
+                        )
+                    case .divider:
+                        Rectangle()
+                            .fill(Radix.borderSubtle.color)
+                            .frame(height: 0.5)
+                            .padding(.vertical, 4)
+                    case .table(let table):
+                        NativeMarkdownTableView(
+                            table: table,
+                            fontSize: max(12, fontSize - 1),
+                            onOpenLink: onOpenLink
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pure AppKit TextKit 2 prose view powering all non-table Markdown blocks.
+private struct NativeProseTextView: NSViewRepresentable {
+    let markdown: String
+    let fontSize: CGFloat
+    let onOpenLink: (URL) -> Void
+    let onQuoteSelection: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenLink: onOpenLink, onQuoteSelection: onQuoteSelection)
+    }
+
+    func makeNSView(context: Context) -> AutoSizingMarkdownTextView {
+        let tv = AutoSizingMarkdownTextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = false
+        tv.delegate = context.coordinator
+        tv.linkTextAttributes = [
+            .foregroundColor: Radix.blue11.nsColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        context.coordinator.textView = tv
+        tv.applyMarkdown(markdown, fontSize: fontSize)
+        return tv
+    }
+
+    func updateNSView(_ tv: AutoSizingMarkdownTextView, context: Context) {
+        context.coordinator.onOpenLink = onOpenLink
+        context.coordinator.onQuoteSelection = onQuoteSelection
+        if tv.lastRenderedMarkdown != markdown || tv.lastFontSize != fontSize {
+            tv.applyMarkdown(markdown, fontSize: fontSize)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutoSizingMarkdownTextView, context: Context) -> CGSize? {
+        let targetWidth = max(40, floor(proposal.width ?? 680))
+        return nsView.measuredSize(forWidth: targetWidth)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var onOpenLink: (URL) -> Void
+        var onQuoteSelection: (String) -> Void
+        weak var textView: AutoSizingMarkdownTextView?
+        private var selectionPopover: NSPopover?
+
+        init(onOpenLink: @escaping (URL) -> Void, onQuoteSelection: @escaping (String) -> Void) {
+            self.onOpenLink = onOpenLink
+            self.onQuoteSelection = onQuoteSelection
+        }
+
+        public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            if let url = link as? URL {
+                onOpenLink(url)
+                return true
+            }
+            if let str = link as? String, let url = URL(string: str) ?? URL(string: str.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") {
+                onOpenLink(url)
+                return true
+            }
+            return false
+        }
+
+        public func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = textView, let window = tv.window else {
+                dismissPopover()
+                return
+            }
+            let range = tv.selectedRange()
+            guard range.length > 0 else {
+                dismissPopover()
+                return
+            }
+            let full = tv.string as NSString
+            guard NSMaxRange(range) <= full.length else {
+                dismissPopover()
+                return
+            }
+            let excerpt = full.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !excerpt.isEmpty else {
+                dismissPopover()
+                return
+            }
+
+            let screenRect = tv.firstRect(forCharacterRange: range, actualRange: nil)
+            let winRect = window.convertFromScreen(screenRect)
+            let viewRect = tv.convert(winRect, from: nil)
+            guard tv.bounds.intersects(viewRect) else {
+                dismissPopover()
+                return
+            }
+
+            showFloatingQuoteCapsule(for: excerpt, anchorRect: viewRect, in: tv)
+        }
+
+        private func showFloatingQuoteCapsule(for excerpt: String, anchorRect: NSRect, in view: NSView) {
+            let pop = selectionPopover ?? {
+                let p = NSPopover()
+                p.behavior = .transient
+                p.animates = true
+                selectionPopover = p
+                return p
+            }()
+
+            let hosting = NSHostingController(rootView: SelectionBubbleView(
+                onQuote: { [weak self] in
+                    self?.onQuoteSelection(String(excerpt.prefix(180)))
+                    self?.textView?.setSelectedRange(NSRange(location: 0, length: 0))
+                    self?.dismissPopover()
+                },
+                onCopy: { [weak self] in
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(excerpt, forType: .string)
+                    self?.textView?.setSelectedRange(NSRange(location: 0, length: 0))
+                    self?.dismissPopover()
+                }
+            ))
+            pop.contentViewController = hosting
+            pop.contentSize = NSSize(width: 128, height: 32)
+            if pop.isShown {
+                pop.positioningRect = anchorRect
+            } else {
+                pop.show(relativeTo: anchorRect, of: view, preferredEdge: .minY)
+            }
+        }
+
+        private func dismissPopover() {
+            selectionPopover?.performClose(nil)
+        }
+    }
+}
+
+private struct SelectionBubbleView: View {
+    let onQuote: () -> Void
+    let onCopy: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                AppleHaptics.commit()
+                onQuote()
+            } label: {
+                Label("引用", systemImage: "arrowshape.turn.up.left")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Radix.textPrimary.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+
+            Divider().frame(height: 14)
+
+            Button {
+                AppleHaptics.commit()
+                onCopy()
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Radix.textSecondary.color)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+            .help("复制选文")
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 32)
+    }
+}
+
+public final class AutoSizingMarkdownTextView: NSTextView {
+    var lastRenderedMarkdown = ""
+    var lastFontSize: CGFloat = 14
+    private var cachedWidth: CGFloat = -1
+    private var cachedHeight: CGFloat = 22
+
+    func applyMarkdown(_ markdown: String, fontSize: CGFloat) {
+        lastRenderedMarkdown = markdown
+        lastFontSize = fontSize
+        cachedWidth = -1
+        let attr = MarkdownAttributedBuilder.build(markdown, baseFontSize: fontSize)
+        textStorage?.setAttributedString(attr)
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let tc = textContainer, newSize.width > 10, abs(tc.containerSize.width - newSize.width) > 0.5 {
+            tc.containerSize = CGSize(width: newSize.width, height: .greatestFiniteMagnitude)
+        }
+    }
+
+    func measuredSize(forWidth width: CGFloat) -> CGSize {
+        let quantized = floor(width)
+        if abs(cachedWidth - quantized) < 0.5 {
+            return CGSize(width: quantized, height: cachedHeight)
+        }
+        guard let tc = textContainer, let lm = textLayoutManager else {
+            return CGSize(width: quantized, height: 22)
+        }
+        tc.containerSize = CGSize(width: quantized, height: .greatestFiniteMagnitude)
+        lm.ensureLayout(for: lm.documentRange)
+        var maxY: CGFloat = 0
+        lm.enumerateTextLayoutFragments(from: lm.documentRange.location, options: [.ensuresLayout]) { frag in
+            maxY = max(maxY, frag.layoutFragmentFrame.maxY)
+            return true
+        }
+        let h = max(20, ceil(maxY) + 2)
+        cachedWidth = quantized
+        cachedHeight = h
+        return CGSize(width: quantized, height: h)
+    }
+}
+
+/// Clean native Markdown → NSAttributedString builder with headings, lists, blockquotes, fenced code, inline code, bold/italic, and links.
+public enum MarkdownAttributedBuilder {
+    public static func build(_ markdown: String, baseFontSize: CGFloat = 14) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+
+        let baseFont = NSFont.systemFont(ofSize: baseFontSize, weight: .regular)
+        let monoFont = NSFont.monospacedSystemFont(ofSize: max(12, baseFontSize - 1.5), weight: .regular)
+        let primaryColor = Radix.textPrimary.nsColor
+        let secondaryColor = Radix.textSecondary.nsColor
+
+        var inCodeFence = false
+        var codeBuffer: [String] = []
+        var codeLang = ""
+
+        func flushCodeBlock() {
+            guard !codeBuffer.isEmpty else { return }
+            if out.length > 0 {
+                out.append(NSAttributedString(string: "\n"))
+            }
+            let pStyle = NSMutableParagraphStyle()
+            pStyle.lineSpacing = 3
+            pStyle.headIndent = 10
+            pStyle.firstLineHeadIndent = 10
+            pStyle.tailIndent = -10
+            pStyle.paragraphSpacingBefore = 4
+            pStyle.paragraphSpacing = 8
+
+            let header = codeLang.isEmpty ? "" : "\(codeLang)\n"
+            let body = codeBuffer.joined(separator: "\n")
+            if !header.isEmpty {
+                out.append(NSAttributedString(string: header, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+                    .foregroundColor: secondaryColor,
+                    .backgroundColor: Radix.panelBackground.nsColor,
+                    .paragraphStyle: pStyle,
+                ]))
+            }
+            out.append(NSAttributedString(string: body + "\n", attributes: [
+                .font: monoFont,
+                .foregroundColor: primaryColor,
+                .backgroundColor: Radix.panelBackground.nsColor,
+                .paragraphStyle: pStyle,
+            ]))
+            codeBuffer.removeAll()
+            codeLang = ""
+        }
+
+        for (idx, rawLine) in lines.enumerated() {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if inCodeFence {
+                    flushCodeBlock()
+                    inCodeFence = false
+                } else {
+                    inCodeFence = true
+                    codeLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                }
+                continue
+            }
+            if inCodeFence {
+                codeBuffer.append(rawLine)
+                continue
+            }
+            if trimmed.isEmpty {
+                if idx > 0 && idx < lines.count - 1 && out.length > 0 {
+                    out.append(NSAttributedString(string: "\n"))
+                }
+                continue
+            }
+
+            if out.length > 0 && !out.string.hasSuffix("\n") {
+                out.append(NSAttributedString(string: "\n"))
+            }
+
+            // Headings with Apple optical negative kerning
+            if trimmed.hasPrefix("### ") {
+                out.append(styledHeading(String(trimmed.dropFirst(4)), size: baseFontSize + 1, kern: -0.12, color: primaryColor))
+                continue
+            }
+            if trimmed.hasPrefix("## ") {
+                out.append(styledHeading(String(trimmed.dropFirst(3)), size: baseFontSize + 2.5, kern: -0.22, color: primaryColor))
+                continue
+            }
+            if trimmed.hasPrefix("# ") {
+                out.append(styledHeading(String(trimmed.dropFirst(2)), size: baseFontSize + 4.5, kern: -0.35, color: primaryColor))
+                continue
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix("> ") {
+                let p = NSMutableParagraphStyle()
+                p.headIndent = 12
+                p.firstLineHeadIndent = 12
+                p.lineSpacing = 4
+                p.paragraphSpacing = 6
+                let content = inlineAttributed(String(trimmed.dropFirst(2)), baseFont: baseFont, monoFont: monoFont, textColor: secondaryColor)
+                content.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: content.length))
+                out.append(content)
+                continue
+            }
+
+            // Bullet list
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                let leadingSpaces = rawLine.prefix(while: { $0 == " " }).count
+                let indent = CGFloat(14 + min(leadingSpaces, 8) * 6)
+                let p = NSMutableParagraphStyle()
+                p.firstLineHeadIndent = indent - 10
+                p.headIndent = indent
+                p.lineSpacing = 4
+                p.paragraphSpacing = 4
+                let bullet = NSMutableAttributedString(string: "•  ", attributes: [
+                    .font: baseFont,
+                    .foregroundColor: secondaryColor,
+                    .paragraphStyle: p,
+                ])
+                let rest = inlineAttributed(String(trimmed.dropFirst(2)), baseFont: baseFont, monoFont: monoFont, textColor: primaryColor)
+                rest.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: rest.length))
+                bullet.append(rest)
+                out.append(bullet)
+                continue
+            }
+
+            // Normal paragraph
+            let p = NSMutableParagraphStyle()
+            p.lineSpacing = 5.0
+            p.paragraphSpacing = 6.5
+            let para = inlineAttributed(rawLine, baseFont: baseFont, monoFont: monoFont, textColor: primaryColor)
+            para.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: para.length))
+            out.append(para)
+        }
+
+        if inCodeFence {
+            flushCodeBlock()
+        }
+        return out
+    }
+
+    private static func styledHeading(_ text: String, size: CGFloat, kern: CGFloat, color: NSColor) -> NSAttributedString {
+        let p = NSMutableParagraphStyle()
+        p.paragraphSpacingBefore = 9
+        p.paragraphSpacing = 5
+        p.lineSpacing = 3
+        return NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: size, weight: .semibold),
+            .kern: kern,
+            .foregroundColor: color,
+            .paragraphStyle: p,
+        ])
+    }
+
+    private static func inlineAttributed(
+        _ line: String,
+        baseFont: NSFont,
+        monoFont: NSFont,
+        textColor: NSColor
+    ) -> NSMutableAttributedString {
+        // Leverage Foundation's native AttributedString(markdown:) for inline bold/italic/code/links,
+        // then apply clean Radix styling and clickable link attributes.
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if let parsed = try? AttributedString(markdown: line, options: opts) {
+            let ns = NSMutableAttributedString(attributedString: NSAttributedString(parsed))
+            let fullRange = NSRange(location: 0, length: ns.length)
+            ns.enumerateAttributes(in: fullRange) { attrs, range, _ in
+                if attrs[.link] != nil {
+                    ns.addAttributes([
+                        .foregroundColor: Radix.blue11.nsColor,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .font: baseFont,
+                    ], range: range)
+                } else if let existingFont = attrs[.font] as? NSFont {
+                    let traits = existingFont.fontDescriptor.symbolicTraits
+                    if traits.contains(.monoSpace) {
+                        ns.addAttributes([
+                            .font: monoFont,
+                            .foregroundColor: textColor,
+                            .backgroundColor: Radix.uiElement.nsColor,
+                        ], range: range)
+                    } else if traits.contains(.bold) {
+                        ns.addAttributes([
+                            .font: NSFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold),
+                            .foregroundColor: textColor,
+                        ], range: range)
+                    } else if traits.contains(.italic) {
+                        ns.addAttributes([
+                            .font: NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask),
+                            .foregroundColor: textColor,
+                        ], range: range)
+                    } else {
+                        ns.addAttributes([.font: baseFont, .foregroundColor: textColor], range: range)
+                    }
+                } else {
+                    ns.addAttributes([.font: baseFont, .foregroundColor: textColor], range: range)
+                }
+            }
+            attachAutoMarkdownFileLinks(to: ns, baseFont: baseFont)
+            return ns
+        }
+        let fallback = NSMutableAttributedString(string: line, attributes: [
+            .font: baseFont,
+            .foregroundColor: textColor,
+        ])
+        attachAutoMarkdownFileLinks(to: fallback, baseFont: baseFont)
+        return fallback
+    }
+
+    /// Automatically links bare/bold/inline-code `.md` file references (including CJK names like `产品形态与架构设计文档v1.md` or `.lila/memory.md`)
+    /// so every Markdown file mentioned by an AI opens directly in the right-hand Markdown reader on click.
+    private static func attachAutoMarkdownFileLinks(to ns: NSMutableAttributedString, baseFont: NSFont) {
+        let text = ns.string
+        let pattern = #"(?:(?:\.{1,2}/)?[\p{L}\p{N}_./-]+\.(?:md|markdown|mdx))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        for match in regex.matches(in: text, options: [], range: fullRange) {
+            let range = match.range
+            guard range.length > 3 else { continue }
+            if ns.attribute(.link, at: range.location, effectiveRange: nil) != nil { continue }
+            let rawPath = (text as NSString).substring(with: range)
+            // Skip if part of an HTTP(S) URL
+            if range.location >= 4 {
+                let prefixStart = max(0, range.location - 12)
+                let prefix = (text as NSString).substring(with: NSRange(location: prefixStart, length: range.location - prefixStart)).lowercased()
+                if prefix.contains("://") { continue }
+            }
+            let encoded = rawPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rawPath
+            guard let url = URL(string: "lila-doc:\(encoded)") else { continue }
+            ns.addAttributes([
+                .link: url,
+                .foregroundColor: Radix.blue11.nsColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ], range: range)
+        }
+    }
+}
+
+// MARK: - Block-level GFM Parser (Prose + Pipe Tables + Horizontal Rules)
+
+public struct MarkdownTable: Equatable, Sendable {
+    public enum ColumnAlignment: Equatable, Sendable {
+        case leading, center, trailing
+        var swiftUI: HorizontalAlignment {
+            switch self {
+            case .leading: .leading
+            case .center: .center
+            case .trailing: .trailing
+            }
+        }
+        var textAlignment: TextAlignment {
+            switch self {
+            case .leading: .leading
+            case .center: .center
+            case .trailing: .trailing
+            }
+        }
+    }
+
+    public let headers: [String]
+    public let alignments: [ColumnAlignment]
+    public let rows: [[String]]
+}
+
+public enum MarkdownBlock: Equatable, Sendable {
+    case prose(String)
+    case table(MarkdownTable)
+    case divider
+}
+
+public enum MarkdownBlockParser {
+    public static func parse(_ markdown: String) -> [MarkdownBlock] {
+        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        var blocks: [MarkdownBlock] = []
+        var proseBuf: [String] = []
+        var inCodeFence = false
+        var i = 0
+
+        func flushProse() {
+            let joined = proseBuf.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                blocks.append(.prose(joined))
+            }
+            proseBuf.removeAll(keepingCapacity: true)
+        }
+
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                inCodeFence.toggle()
+                proseBuf.append(line)
+                i += 1
+                continue
+            }
+            if inCodeFence {
+                proseBuf.append(line)
+                i += 1
+                continue
+            }
+
+            // Horizontal rule (`---`, `***`, `___`)
+            if isHorizontalRule(trimmed) {
+                flushProse()
+                blocks.append(.divider)
+                i += 1
+                continue
+            }
+
+            // GFM Pipe Table: header row + delimiter row (`| --- | :---: | ---: |`)
+            if i + 1 < lines.count,
+               let headerCells = parsePipeRow(trimmed),
+               let alignments = parseDelimiterRow(lines[i + 1].trimmingCharacters(in: .whitespaces)),
+               !headerCells.isEmpty,
+               alignments.count >= 1 {
+                flushProse()
+                let colCount = max(headerCells.count, alignments.count)
+                let normHeaders = pad(headerCells, to: colCount)
+                var normAligns = alignments
+                while normAligns.count < colCount { normAligns.append(.leading) }
+
+                var rows: [[String]] = []
+                i += 2
+                while i < lines.count {
+                    let rowTrimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                    if rowTrimmed.isEmpty || !rowTrimmed.contains("|") { break }
+                    if let cells = parsePipeRow(rowTrimmed) {
+                        rows.append(pad(cells, to: colCount))
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+                blocks.append(.table(MarkdownTable(headers: normHeaders, alignments: normAligns, rows: rows)))
+                continue
+            }
+
+            proseBuf.append(line)
+            i += 1
+        }
+
+        flushProse()
+        return blocks
+    }
+
+    private static func isHorizontalRule(_ trimmed: String) -> Bool {
+        guard trimmed.count >= 3 else { return false }
+        let noSpaces = trimmed.filter { !$0.isWhitespace }
+        guard noSpaces.count >= 3 else { return false }
+        return noSpaces.allSatisfy { $0 == "-" } || noSpaces.allSatisfy { $0 == "*" } || noSpaces.allSatisfy { $0 == "_" }
+    }
+
+    private static func parsePipeRow(_ trimmed: String) -> [String]? {
+        guard trimmed.contains("|") else { return nil }
+        var inner = trimmed
+        if inner.hasPrefix("|") { inner.removeFirst() }
+        if inner.hasSuffix("|") { inner.removeLast() }
+
+        // Split on unescaped pipes `|`
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in inner {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(cleanCell(current))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        cells.append(cleanCell(current))
+        return cells.count >= 2 || trimmed.hasPrefix("|") ? cells : nil
+    }
+
+    private static func parseDelimiterRow(_ trimmed: String) -> [MarkdownTable.ColumnAlignment]? {
+        guard let rawCells = parsePipeRow(trimmed), !rawCells.isEmpty else { return nil }
+        var aligns: [MarkdownTable.ColumnAlignment] = []
+        for cell in rawCells {
+            let c = cell.trimmingCharacters(in: .whitespaces)
+            guard !c.isEmpty else { return nil }
+            let leftColon = c.hasPrefix(":")
+            let rightColon = c.hasSuffix(":")
+            let core = c.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            guard core.count >= 1, core.allSatisfy({ $0 == "-" }) else { return nil }
+            if leftColon && rightColon {
+                aligns.append(.center)
+            } else if rightColon {
+                aligns.append(.trailing)
+            } else {
+                aligns.append(.leading)
+            }
+        }
+        return aligns
+    }
+
+    private static func cleanCell(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func pad(_ cells: [String], to count: Int) -> [String] {
+        if cells.count >= count { return Array(cells.prefix(count)) }
+        return cells + Array(repeating: "", count: count - cells.count)
+    }
+}
+
+/// Crisp native SwiftUI GFM table view with Radix surfaces, 0.5pt borders, inline Markdown, and horizontal scroll.
+private struct NativeMarkdownTableView: View {
+    let table: MarkdownTable
+    let fontSize: CGFloat
+    let onOpenLink: (URL) -> Void
+
+    private func columnWeight(for col: Int) -> CGFloat {
+        let headerLen = table.headers[col].count
+        let sampleMax = table.rows.prefix(12).map { row -> Int in
+            let text = row[col]
+            let longestLine = text.components(separatedBy: "\n").map(\.count).max() ?? 0
+            return min(longestLine, 48)
+        }.max() ?? 0
+        return CGFloat(max(8, min(36, max(headerLen, sampleMax))))
+    }
+
+    private func columnMinWidth(for col: Int) -> CGFloat {
+        let w = columnWeight(for: col)
+        if table.headers.count <= 2 { return max(120, w * 7.5) }
+        return max(92, min(280, w * 7.2))
+    }
+
+    var body: some View {
+        let colCount = table.headers.count
+        let totalMinWidth = (0..<colCount).reduce(CGFloat(0)) { $0 + columnMinWidth(for: $1) }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                // Header row
+                GridRow {
+                    ForEach(0..<colCount, id: \.self) { col in
+                        tableCell(
+                            text: table.headers[col],
+                            alignment: table.alignments[col],
+                            isHeader: true,
+                            minWidth: columnMinWidth(for: col),
+                            showTrailingBorder: col < colCount - 1
+                        )
+                    }
+                }
+                .background(Radix.panelBackground.color)
+
+                // Body rows
+                ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIdx, row in
+                    GridRow {
+                        ForEach(0..<colCount, id: \.self) { col in
+                            tableCell(
+                                text: row[col],
+                                alignment: table.alignments[col],
+                                isHeader: false,
+                                minWidth: columnMinWidth(for: col),
+                                showTrailingBorder: col < colCount - 1
+                            )
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? Radix.panelBackground.color.opacity(0.42) : .clear)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
+                    }
+                }
+            }
+            .frame(minWidth: totalMinWidth)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5)
+            )
+            .environment(\.openURL, OpenURLAction { url in
+                onOpenLink(url)
+                return .handled
+            })
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func tableCell(
+        text: String,
+        alignment: MarkdownTable.ColumnAlignment,
+        isHeader: Bool,
+        minWidth: CGFloat,
+        showTrailingBorder: Bool
+    ) -> some View {
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let rendered: Text = {
+            if let attr = try? AttributedString(markdown: text, options: opts) {
+                return Text(attr)
+            }
+            return Text(text)
+        }()
+
+        rendered
+            .font(.system(size: isHeader ? fontSize - 0.5 : fontSize, weight: isHeader ? .semibold : .regular))
+            .lineSpacing(3.5)
+            .foregroundStyle(isHeader ? Radix.textPrimary.color : Radix.textPrimary.color.opacity(0.92))
+            .multilineTextAlignment(alignment.textAlignment)
+            .textSelection(.enabled)
+            .padding(.horizontal, 10)
+            .padding(.vertical, isHeader ? 8 : 7)
+            .frame(minWidth: minWidth, maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal: alignment.swiftUI, vertical: .top))
+            .overlay(alignment: .trailing) {
+                if showTrailingBorder {
+                    Rectangle().fill(Radix.borderSubtle.color.opacity(0.65)).frame(width: 0.5)
+                }
+            }
+    }
+}
