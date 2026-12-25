@@ -9,17 +9,20 @@ import SwiftUI
 public struct NativeMarkdownView: View {
     public let markdown: String
     public let fontSize: CGFloat
+    public let isStreaming: Bool
     public let onOpenLink: (URL) -> Void
     public let onQuoteSelection: (String) -> Void
 
     public init(
         markdown: String,
         fontSize: CGFloat = 14,
+        isStreaming: Bool = false,
         onOpenLink: @escaping (URL) -> Void,
         onQuoteSelection: @escaping (String) -> Void
     ) {
         self.markdown = markdown
         self.fontSize = fontSize
+        self.isStreaming = isStreaming
         self.onOpenLink = onOpenLink
         self.onQuoteSelection = onQuoteSelection
     }
@@ -27,23 +30,57 @@ public struct NativeMarkdownView: View {
     public var body: some View {
         let blocks = MarkdownBlockParser.parse(markdown)
         if blocks.count == 1, case .prose(let text) = blocks[0] {
-            NativeProseTextView(
-                markdown: text,
-                fontSize: fontSize,
-                onOpenLink: onOpenLink,
-                onQuoteSelection: onQuoteSelection
-            )
+            if isStreaming, let split = MarkdownBlockParser.splitStreamingProse(text) {
+                VStack(alignment: .leading, spacing: 8) {
+                    NativeProseTextView(
+                        markdown: split.frozenPrefix,
+                        fontSize: fontSize,
+                        onOpenLink: onOpenLink,
+                        onQuoteSelection: onQuoteSelection
+                    )
+                    NativeProseTextView(
+                        markdown: split.activeTail,
+                        fontSize: fontSize,
+                        onOpenLink: onOpenLink,
+                        onQuoteSelection: onQuoteSelection
+                    )
+                }
+            } else {
+                NativeProseTextView(
+                    markdown: text,
+                    fontSize: fontSize,
+                    onOpenLink: onOpenLink,
+                    onQuoteSelection: onQuoteSelection
+                )
+            }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                     switch block {
                     case .prose(let text):
-                        NativeProseTextView(
-                            markdown: text,
-                            fontSize: fontSize,
-                            onOpenLink: onOpenLink,
-                            onQuoteSelection: onQuoteSelection
-                        )
+                        if isStreaming, idx == blocks.count - 1, let split = MarkdownBlockParser.splitStreamingProse(text) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                NativeProseTextView(
+                                    markdown: split.frozenPrefix,
+                                    fontSize: fontSize,
+                                    onOpenLink: onOpenLink,
+                                    onQuoteSelection: onQuoteSelection
+                                )
+                                NativeProseTextView(
+                                    markdown: split.activeTail,
+                                    fontSize: fontSize,
+                                    onOpenLink: onOpenLink,
+                                    onQuoteSelection: onQuoteSelection
+                                )
+                            }
+                        } else {
+                            NativeProseTextView(
+                                markdown: text,
+                                fontSize: fontSize,
+                                onOpenLink: onOpenLink,
+                                onQuoteSelection: onQuoteSelection
+                            )
+                        }
                     case .divider:
                         Rectangle()
                             .fill(Radix.borderSubtle.color)
@@ -630,6 +667,30 @@ public enum MarkdownBlockParser {
 
         flushProse()
         return blocks
+    }
+
+    /// Splits streaming prose into a frozen completed prefix + small active tail paragraph outside fenced code blocks
+    /// (inspired by Alma PM-449: avoids re-parsing and re-laying out all earlier paragraphs on every streaming flush).
+    public static func splitStreamingProse(_ markdown: String) -> (frozenPrefix: String, activeTail: String)? {
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var inFence = false
+        var lastBreakLine: Int? = nil
+
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+                continue
+            }
+            if !inFence && trimmed.isEmpty && idx > 0 && idx < lines.count - 1 {
+                lastBreakLine = idx
+            }
+        }
+        guard let br = lastBreakLine else { return nil }
+        let prefix = lines[..<br].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = lines[(br + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty, !tail.isEmpty else { return nil }
+        return (prefix, tail)
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {

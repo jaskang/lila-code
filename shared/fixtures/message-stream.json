@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "description": "Shared event stream contract verified by both Go store.ListTranscript and Swift ConversationGrouper.",
+  "events": [
+    {
+      "type": "user_message",
+      "payload": { "text": "帮我查一下架构文档" }
+    },
+    {
+      "type": "worker_message_delta",
+      "payload": { "worker_id": "w1", "author": "Codex", "chunk": "我先", "is_thought": false }
+    },
+    {
+      "type": "worker_message_delta",
+      "payload": { "worker_id": "w1", "author": "Codex", "chunk": "查一下。", "is_thought": false }
+    },
+    {
+      "type": "worker_tool_activity",
+      "payload": { "worker_id": "w1", "author": "Codex", "tool_call_id": "tc-1", "label": "读取 DESIGN.md", "detail": "DESIGN.md", "status": "running" }
+    },
+    {
+      "type": "worker_tool_activity",
+      "payload": { "worker_id": "w1", "author": "Codex", "tool_call_id": "tc-1", "label": "读取 DESIGN.md", "detail": "DESIGN.md", "status": "done" }
+    },
+    {
+      "type": "worker_message_delta",
+      "payload": { "worker_id": "w1", "author": "Codex", "chunk": "查完了，主文档在 DESIGN.md。", "is_thought": false }
+    },
+    {
+      "type": "turn_page",
+      "payload": { "summary": "确认架构文档位置" }
+    }
+  ],
+  "expected_transcript": [
+    { "role": "user", "author": "你", "text": "帮我查一下架构文档", "is_tool": false },
+    { "role": "assistant", "author": "Codex", "text": "我先查一下。", "is_tool": false },
+    { "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "running" },
+    { "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "done" },
+    { "role": "assistant", "author": "Codex", "text": "查完了，主文档在 DESIGN.md。", "is_tool": false },
+    { "role": "system", "author": "系统", "entry_kind": "turn_page" }
+  ],
+  "expected_grouped_blocks": [
+    { "kind": "user", "text": "帮我查一下架构文档" },
+    { "kind": "assistant", "author": "Codex", "step_count": 1, "step_statuses": ["done"], "markdown_contains": ["我先查一下。", "查完了，主文档在 DESIGN.md。"] },
+    { "kind": "turn_page" }
+  ]
+}

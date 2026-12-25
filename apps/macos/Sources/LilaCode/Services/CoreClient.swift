@@ -204,18 +204,21 @@ public final class CoreClient: Sendable {
         try await request("v1/rooms/\(roomID)/worktree", method: "POST", body: [String: String]())
     }
 
+    @discardableResult
     func sendChat(
         roomID: String,
         text: String,
+        clientMessageID: String? = nil,
         memberID: String? = nil,
         references: [String] = [],
         attachments: [String] = [],
         quote: MessageQuote? = nil,
         steer: Bool = false,
         options: ExecutionOptions = ExecutionOptions()
-    ) async throws {
+    ) async throws -> ClientMessageReceipt {
         struct Body: Encodable {
             let text: String
+            let client_message_id: String?
             let member_id: String?
             let references: [String]
             let attachments: [String]
@@ -224,15 +227,33 @@ public final class CoreClient: Sendable {
             let runtime: RuntimeKind?
             let model, effort, service_tier, topic_id, context_action, fork_from, workflow, skill: String
         }
-        struct Resp: Decodable { let ok: Bool }
-        let _: Resp = try await request(
+        return try await request(
             "v1/rooms/\(roomID)/chat",
             method: "POST",
-            body: Body(text: text, member_id: memberID, references: references, attachments: attachments, quote: quote, steer: steer, runtime: options.runtime,
-                       model: options.model, effort: options.effort, service_tier: options.tier,
-                       topic_id: options.topic, context_action: options.action, fork_from: options.source,
-                       workflow: options.workflow, skill: options.skill)
+            body: Body(
+                text: text,
+                client_message_id: clientMessageID,
+                member_id: memberID,
+                references: references,
+                attachments: attachments,
+                quote: quote,
+                steer: steer,
+                runtime: options.runtime,
+                model: options.model,
+                effort: options.effort,
+                service_tier: options.tier,
+                topic_id: options.topic,
+                context_action: options.action,
+                fork_from: options.source,
+                workflow: options.workflow,
+                skill: options.skill
+            )
         )
+    }
+
+    func clientReceipt(roomID: String, clientMessageID: String) async throws -> ClientMessageReceipt {
+        let encoded = clientMessageID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clientMessageID
+        return try await request("v1/rooms/\(roomID)/receipts/\(encoded)")
     }
 
     public func stopChat(roomID: String) async throws {

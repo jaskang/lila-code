@@ -58,6 +58,7 @@ struct ChatDraft: Equatable {
     var quote: MessageQuote?
     var references: [String] = []
     var files: [URL] = []
+    var clientMessageID: String? = nil
 }
 
 @Observable final class ProjectEdits {
@@ -123,7 +124,12 @@ public final class AppStore {
     public var gates: [HumanGate] = []
 
     public var selectedProjectID: String?
-    public var transcript: [TranscriptEntry] = []
+    public var transcript: [TranscriptEntry] = [] {
+        didSet {
+            groupedBlocks = ConversationGrouper.group(transcript)
+        }
+    }
+    public private(set) var groupedBlocks: [ChatBlock] = []
     public var artifacts: [ArtifactSummary] = []
     public var roomFiles: [RepoFileEntry] = []
 
@@ -184,6 +190,9 @@ public final class AppStore {
     private var wsTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var resizeQuietTask: Task<Void, Never>?
+    private var roomLedger = RoomLedger()
+    private var pendingDelta: (roomID: String, workerID: String, author: String, isThought: Bool, seq: Int64, text: String)?
+    private var deltaFlushTask: Task<Void, Never>?
 
     public init(client: CoreClient? = nil) {
         self.client = client
@@ -237,10 +246,6 @@ public final class AppStore {
 
     public var activeRoomID: String? {
         activeProject?.chatID
-    }
-
-    public var groupedBlocks: [ChatBlock] {
-        ConversationGrouper.group(transcript)
     }
 
     public var activeRoomGates: [HumanGate] {
@@ -372,6 +377,8 @@ public final class AppStore {
             draft = activeRoomID.flatMap { savedDrafts.removeValue(forKey: $0) } ?? ChatDraft()
             roomLoadID = UUID()
             roomLoadError = nil
+            clearPendingDelta()
+            roomLedger.reset()
             transcript = []
             artifacts = []
             roomFiles = []
@@ -400,6 +407,7 @@ public final class AppStore {
     public func loadRoomDetails(project: Project) async {
         guard let client, project.id == selectedProjectID else { return }
         let requestID = UUID()
+        let requestedAt = Date()
         roomLoadID = requestID
         let roomID = project.chatID
         do {
@@ -412,8 +420,9 @@ public final class AppStore {
 
             let (tr, arts, files, mem, rules, sessions) = try await (trReq, artReq, filesReq, memReq, rulesReq, topics)
             guard selectedProjectID == project.id, roomLoadID == requestID else { return }
+            flushPendingDelta()
             roomLoadError = mem == nil || rules == nil ? "无法加载记忆或群规，请检查项目目录" : nil
-            transcript = tr
+            transcript = roomLedger.reconcile(current: transcript, snapshot: tr, requestedAt: requestedAt)
             threads = sessions ?? []
             artifacts = arts
             roomFiles = files
@@ -508,7 +517,9 @@ public final class AppStore {
         }
         findBarOpen = false
         highlightedBlockID = nil
-        let original = draft
+        var original = draft
+        let clientMsgID = original.clientMessageID ?? UUID().uuidString
+        original.clientMessageID = clientMsgID
         sendingRooms.insert(roomID)
         defer { sendingRooms.remove(roomID) }
 
@@ -518,7 +529,7 @@ public final class AppStore {
         let targetID = members.first { $0.name == targetMember }?.id
         let selected = execution
         let options = steer ? ExecutionOptions() : selected.forMember(targetMember)
-        let optimisticID = "optimistic-\(UUID().uuidString)"
+        let optimisticID = "optimistic-\(clientMsgID)"
         let optimisticEntry = TranscriptEntry(
             id: optimisticID,
             seq: (transcript.last?.seq ?? latestSeq) + 1,
@@ -527,12 +538,18 @@ public final class AppStore {
             role: "user",
             text: trimmed,
             entryKind: "message",
-            metadata: UserMessageMeta(quote: quote, references: refs, attachments: nil,
-                                      attachmentNames: original.files.map(\.lastPathComponent))
+            metadata: UserMessageMeta(
+                quote: quote,
+                references: refs,
+                attachments: nil,
+                attachmentNames: original.files.map(\.lastPathComponent),
+                clientMessageID: clientMsgID
+            )
         )
 
         // Immediate 0ms visual feedback: user bubble + pending AI reply row appear on the exact same frame
         draft = ChatDraft()
+        roomLedger.markLiveWrite(id: optimisticID)
         withAnimation(.spring(duration: 0.24, bounce: 0.06)) {
             transcript.append(optimisticEntry)
             if relays[roomID] == nil {
@@ -546,9 +563,10 @@ public final class AppStore {
             for file in original.files {
                 attachmentIDs.append(try await client.uploadAttachment(roomID: roomID, file: file))
             }
-            try await client.sendChat(
+            _ = try await client.sendChat(
                 roomID: roomID,
                 text: trimmed,
+                clientMessageID: clientMsgID,
                 memberID: steer ? nil : targetID,
                 references: refs,
                 attachments: attachmentIDs,
@@ -564,7 +582,17 @@ public final class AppStore {
                 await loadRoomDetails(project: proj)
             }
         } catch {
+            // Before rolling back on transient disconnect, check whether Core already accepted this client_message_id.
+            if let receipt = try? await client.clientReceipt(roomID: roomID, clientMessageID: clientMsgID),
+               receipt.accepted {
+                if let proj = activeProject, proj.chatID == roomID {
+                    await loadRoomDetails(project: proj)
+                }
+                return
+            }
             // Never write back into another room or overwrite text typed after Send.
+            // Preserves original.clientMessageID so retrying the failed draft stays idempotent.
+            roomLedger.addTombstone(id: optimisticID)
             transcript.removeAll { $0.id == optimisticID }
             if relays[roomID]?.workerID == nil {
                 relays.removeValue(forKey: roomID)
@@ -943,6 +971,7 @@ public final class AppStore {
                 if let prog = p.progress {
                     relays[p.room_id] = prog
                 } else {
+                    flushPendingDelta()
                     relays.removeValue(forKey: p.room_id)
                     if p.room_id == activeRoomID { usage = nil }
                     if p.room_id == activeRoomID, let proj = activeProject {
@@ -955,29 +984,18 @@ public final class AppStore {
             guard frame.roomID == activeRoomID else { return }
             struct P: Decodable { let worker_id: String; let author: String; let chunk: String; let is_thought: Bool }
             guard let p = try? JSONDecoder().decode(P.self, from: frame.payload) else { return }
-            if let last = transcript.last,
-               last.workerID == p.worker_id,
-               last.role == "assistant",
-               last.isThought == p.is_thought,
-               !last.isTool,
-               !last.isError {
-                transcript[transcript.count - 1].text += p.chunk
-            } else {
-                transcript.append(TranscriptEntry(
-                    id: "ev-\(frame.seq)",
-                    seq: frame.seq,
-                    roomID: frame.roomID ?? "",
-                    workerID: p.worker_id,
-                    author: p.author,
-                    role: "assistant",
-                    text: p.chunk,
-                    isThought: p.is_thought,
-                    entryKind: "message"
-                ))
-            }
+            enqueueMessageDelta(
+                roomID: frame.roomID ?? "",
+                workerID: p.worker_id,
+                author: p.author,
+                isThought: p.is_thought,
+                seq: frame.seq,
+                chunk: p.chunk
+            )
 
         case "worker_tool_activity":
             guard frame.roomID == activeRoomID else { return }
+            flushPendingDelta()
             struct P: Decodable {
                 let worker_id: String
                 let author: String
@@ -987,8 +1005,10 @@ public final class AppStore {
                 let status: String
             }
             guard let p = try? JSONDecoder().decode(P.self, from: frame.payload) else { return }
+            let toolID = "ev-\(frame.seq)"
+            roomLedger.markLiveWrite(id: toolID)
             transcript.append(TranscriptEntry(
-                id: "ev-\(frame.seq)",
+                id: toolID,
                 seq: frame.seq,
                 roomID: frame.roomID ?? "",
                 workerID: p.worker_id,
@@ -1005,10 +1025,13 @@ public final class AppStore {
         case "worker_error":
             if let roomID = frame.roomID { activity[roomID] = .failed }
             guard frame.roomID == activeRoomID else { return }
+            flushPendingDelta()
             struct P: Decodable { let worker_id: String; let author: String; let message: String }
             if let p = try? JSONDecoder().decode(P.self, from: frame.payload) {
+                let errID = "ev-\(frame.seq)"
+                roomLedger.markLiveWrite(id: errID)
                 transcript.append(TranscriptEntry(
-                    id: "ev-\(frame.seq)",
+                    id: errID,
                     seq: frame.seq,
                     roomID: frame.roomID ?? "",
                     workerID: p.worker_id,
@@ -1022,6 +1045,9 @@ public final class AppStore {
             }
 
         case "user_message", "turn_page", "artifact_updated", "gate_created", "gate_resolved", "worker_turn_completed":
+            if frame.type == "worker_turn_completed" {
+                flushPendingDelta()
+            }
             Task {
                 if let proj = activeProject, frame.roomID == proj.chatID {
                     await loadRoomDetails(project: proj)
@@ -1039,5 +1065,74 @@ public final class AppStore {
         default:
             break
         }
+    }
+
+    // MARK: - Streaming Delta Coalescing (~85ms batches, 0ms first token — Alma PM-449 pattern)
+
+    private func enqueueMessageDelta(roomID: String, workerID: String, author: String, isThought: Bool, seq: Int64, chunk: String) {
+        let isFirstTokenForTurn: Bool = {
+            guard pendingDelta == nil else { return false }
+            guard let last = transcript.last else { return true }
+            return !(last.workerID == workerID && last.role == "assistant" && last.isThought == isThought && !last.isTool && !last.isError)
+        }()
+
+        if let cur = pendingDelta,
+           cur.roomID == roomID, cur.workerID == workerID, cur.isThought == isThought {
+            pendingDelta = (roomID, workerID, author, isThought, seq, cur.text + chunk)
+        } else {
+            flushPendingDelta()
+            pendingDelta = (roomID, workerID, author, isThought, seq, chunk)
+        }
+
+        if isFirstTokenForTurn {
+            flushPendingDelta()
+            return
+        }
+
+        if deltaFlushTask == nil {
+            deltaFlushTask = Task {
+                try? await Task.sleep(for: .milliseconds(85))
+                guard !Task.isCancelled else { return }
+                flushPendingDelta()
+            }
+        }
+    }
+
+    private func flushPendingDelta() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        guard let delta = pendingDelta else { return }
+        pendingDelta = nil
+        guard delta.roomID == activeRoomID else { return }
+
+        if let last = transcript.last,
+           last.workerID == delta.workerID,
+           last.role == "assistant",
+           last.isThought == delta.isThought,
+           !last.isTool,
+           !last.isError {
+            roomLedger.markLiveWrite(id: last.id)
+            transcript[transcript.count - 1].text += delta.text
+        } else {
+            let entryID = "ev-\(delta.seq)"
+            roomLedger.markLiveWrite(id: entryID)
+            transcript.append(TranscriptEntry(
+                id: entryID,
+                seq: delta.seq,
+                roomID: delta.roomID,
+                workerID: delta.workerID,
+                author: delta.author,
+                role: "assistant",
+                text: delta.text,
+                isThought: delta.isThought,
+                entryKind: "message"
+            ))
+        }
+    }
+
+    private func clearPendingDelta() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        pendingDelta = nil
     }
 }

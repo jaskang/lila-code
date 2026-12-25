@@ -198,3 +198,22 @@ func TestTurnPageDoesNotClaimOrLoseUnwrittenMemory(t *testing.T) {
 		t.Fatal("must not rotate on save failure")
 	}
 }
+
+func TestSearchMultiTokenAndCJKBigramFallback(t *testing.T) {
+	svc, _ := newTestService(t)
+	proj, err := svc.AddProject(protocol.NewProjectRequest{Name: "SearchProj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.WriteProjectFile(proj.ID, ".lila/memory.md", "# 项目记忆\n\n多币种账单导出方案支持自动锁汇与 24h 幂等键。\n"); err != nil {
+		t.Fatal(err)
+	}
+	multiHits, err := svc.SearchWorkspace("锁汇 24h")
+	if err != nil || len(multiHits) == 0 {
+		t.Fatalf("expected multi-token search to match memory, got=%d err=%v", len(multiHits), err)
+	}
+	bigramHits, err := svc.SearchWorkspace("多币种导出")
+	if err != nil || len(bigramHits) == 0 {
+		t.Fatalf("expected CJK bigram search '多币种导出' to match '多币种账单导出方案', got=%d err=%v", len(bigramHits), err)
+	}
+}

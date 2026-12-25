@@ -75,45 +75,14 @@ public struct PendingReplyRow: View {
                 .frame(height: 28, alignment: .leading)
 
                 HStack(spacing: 7) {
-                    ThinkingDotsView()
-                    ShimmerText("正在回复…", font: .system(size: 13.5, weight: .regular))
+                    AmbientThinkingDots()
+                    ShimmerText("正在回复…", font: .system(size: 13.5, weight: .regular), size: 13.5, weight: .regular)
                 }
                 .padding(.vertical, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .transition(.opacity.combined(with: .offset(y: 4)))
-    }
-}
-
-/// 120Hz smooth three-dot breathing indicator for immediate replying feedback.
-private struct ThinkingDotsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if reduceMotion {
-            HStack(spacing: 3.5) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle()
-                        .fill(Radix.textSecondary.color.opacity(0.55))
-                        .frame(width: 4.5, height: 4.5)
-                }
-            }
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                HStack(spacing: 3.5) {
-                    ForEach(0..<3, id: \.self) { idx in
-                        let wave = (sin(t * 4.2 - Double(idx) * 0.65) + 1.0) * 0.5
-                        Circle()
-                            .fill(Radix.textSecondary.color)
-                            .frame(width: 4.5, height: 4.5)
-                            .opacity(0.28 + 0.72 * wave)
-                            .scaleEffect(0.82 + 0.22 * wave)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -274,6 +243,7 @@ private struct AssistantMessageRow: View {
                     NativeMarkdownView(
                         markdown: block.markdown,
                         fontSize: 14,
+                        isStreaming: isLast && isRunning,
                         onOpenLink: { url in store.openLink(url) },
                         onQuoteSelection: { excerpt in
                             withAnimation(.spring(duration: 0.22, bounce: 0.1)) {
@@ -287,8 +257,8 @@ private struct AssistantMessageRow: View {
                     )
                 } else if isLast && isRunning && !block.steps.contains(where: { $0.status == .running }) {
                     HStack(spacing: 7) {
-                        ThinkingDotsView()
-                        ShimmerText("正在整理回复…", font: .system(size: 13.5, weight: .regular))
+                        AmbientThinkingDots()
+                        ShimmerText("正在整理回复…", font: .system(size: 13.5, weight: .regular), size: 13.5, weight: .regular)
                     }
                     .padding(.top, 2)
                 }

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "description": "Shared cross-client contract cases for RoomLedger causal snapshot reconciliation (consumed by both Swift and Go tests).",
+  "cases": [
+    {
+      "name": "same_id_stale_snapshot_preserves_live_delta",
+      "requested_at_sec": 1000,
+      "live_writes": {
+        "ev-11": 1002
+      },
+      "tombstones": [],
+      "current": [
+        { "id": "ev-10", "seq": 10, "room_id": "r1", "author": "你", "role": "user", "text": "hi" },
+        { "id": "ev-11", "seq": 11, "room_id": "r1", "worker_id": "w1", "author": "Lila", "role": "assistant", "text": "AB" }
+      ],
+      "snapshot": [
+        { "id": "ev-10", "seq": 10, "room_id": "r1", "author": "你", "role": "user", "text": "hi" },
+        { "id": "ev-11", "seq": 11, "room_id": "r1", "worker_id": "w1", "author": "Lila", "role": "assistant", "text": "A" }
+      ],
+      "expected": [
+        { "id": "ev-10", "seq": 10, "role": "user", "text": "hi" },
+        { "id": "ev-11", "seq": 11, "role": "assistant", "text": "AB" }
+      ]
+    },
+    {
+      "name": "cross_tool_segments_never_clobber_or_reorder",
+      "requested_at_sec": 1000,
+      "live_writes": {
+        "ev-12": 1002
+      },
+      "tombstones": [],
+      "current": [
+        { "id": "ev-10", "seq": 10, "room_id": "r1", "worker_id": "w1", "author": "Codex", "role": "assistant", "text": "我先查。" },
+        { "id": "ev-11", "seq": 11, "room_id": "r1", "worker_id": "w1", "author": "Codex", "role": "tool", "text": "检查", "is_tool": true, "tool_call_id": "c1", "tool_status": "done" },
+        { "id": "ev-12", "seq": 12, "room_id": "r1", "worker_id": "w1", "author": "Codex", "role": "assistant", "text": "查完了，这是结果。" }
+      ],
+      "snapshot": [
+        { "id": "ev-10", "seq": 10, "room_id": "r1", "worker_id": "w1", "author": "Codex", "role": "assistant", "text": "我先查。" },
+        { "id": "ev-11", "seq": 11, "room_id": "r1", "worker_id": "w1", "author": "Codex", "role": "tool", "text": "检查", "is_tool": true, "tool_call_id": "c1", "tool_status": "done" }
+      ],
+      "expected": [
+        { "id": "ev-10", "seq": 10, "role": "assistant", "text": "我先查。" },
+        { "id": "ev-11", "seq": 11, "role": "tool", "text": "检查" },
+        { "id": "ev-12", "seq": 12, "role": "assistant", "text": "查完了，这是结果。" }
+      ]
+    },
+    {
+      "name": "optimistic_user_preserved_while_in_flight_and_replaced_once_persisted",
+      "requested_at_sec": 1000,
+      "live_writes": {
+        "optimistic-1": 1001
+      },
+      "tombstones": [],
+      "current": [
+        { "id": "ev-1", "seq": 1, "room_id": "r1", "author": "你", "role": "user", "text": "第一条" },
+        { "id": "optimistic-1", "seq": 2, "room_id": "r1", "author": "你", "role": "user", "text": "第二条" }
+      ],
+      "snapshot": [
+        { "id": "ev-1", "seq": 1, "room_id": "r1", "author": "你", "role": "user", "text": "第一条" }
+      ],
+      "expected": [
+        { "id": "ev-1", "seq": 1, "role": "user", "text": "第一条" },
+        { "id": "optimistic-1", "seq": 2, "role": "user", "text": "第二条" }
+      ]
+    },
+    {
+      "name": "tombstoned_entry_never_resurrects",
+      "requested_at_sec": 1000,
+      "live_writes": {},
+      "tombstones": ["optimistic-failed"],
+      "current": [
+        { "id": "ev-1", "seq": 1, "room_id": "r1", "author": "你", "role": "user", "text": "保留" },
+        { "id": "optimistic-failed", "seq": 2, "room_id": "r1", "author": "你", "role": "user", "text": "已失败回滚" }
+      ],
+      "snapshot": [
+        { "id": "ev-1", "seq": 1, "room_id": "r1", "author": "你", "role": "user", "text": "保留" }
+      ],
+      "expected": [
+        { "id": "ev-1", "seq": 1, "role": "user", "text": "保留" }
+      ]
+    }
+  ]
+}

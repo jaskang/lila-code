@@ -1309,16 +1309,20 @@ func (s *CoreService) attachmentPaths(roomID string, ids []string) (paths, names
 	return paths, names, nil
 }
 
-func buildUserMeta(quote *protocol.MessageQuote, refs, atts, names []string) json.RawMessage {
-	if quote == nil && len(refs) == 0 && len(atts) == 0 {
+func buildUserMeta(quote *protocol.MessageQuote, refs, atts, names []string, clientMsgID string) json.RawMessage {
+	if quote == nil && len(refs) == 0 && len(atts) == 0 && clientMsgID == "" {
 		return nil
 	}
-	b, _ := json.Marshal(map[string]any{
+	m := map[string]any{
 		"quote":            quote,
 		"references":       refs,
 		"attachments":      atts,
 		"attachment_names": names,
-	})
+	}
+	if clientMsgID != "" {
+		m["client_message_id"] = clientMsgID
+	}
+	b, _ := json.Marshal(m)
 	return b
 }
 
@@ -1338,12 +1342,53 @@ func formatTurnInput(text string, refs []string, quote *protocol.MessageQuote) s
 
 func makeSnippet(text, queryLower string) (string, bool) {
 	lower := strings.ToLower(text)
-	idx := strings.Index(lower, queryLower)
-	if idx < 0 {
-		return "", false
+	// Tier 1: exact substring match
+	if idx := strings.Index(lower, queryLower); idx >= 0 {
+		return sliceSnippetAround(text, idx), true
 	}
+	// Tier 2: multi-token AND match (e.g. "架构 表格")
+	fields := strings.Fields(queryLower)
+	if len(fields) > 1 {
+		earliest := -1
+		allHit := true
+		for _, tok := range fields {
+			pos := strings.Index(lower, tok)
+			if pos < 0 {
+				allHit = false
+				break
+			}
+			if earliest < 0 || pos < earliest {
+				earliest = pos
+			}
+		}
+		if allHit && earliest >= 0 {
+			return sliceSnippetAround(text, earliest), true
+		}
+	}
+	// Tier 3: CJK bigram fallback (inspired by Alma PM-474 — graceful word search without embeddings)
+	bigrams := cjkBigrams(queryLower)
+	if len(bigrams) >= 2 {
+		hits := 0
+		earliest := -1
+		for _, bg := range bigrams {
+			if pos := strings.Index(lower, bg); pos >= 0 {
+				hits++
+				if earliest < 0 || pos < earliest {
+					earliest = pos
+				}
+			}
+		}
+		needed := max(2, (len(bigrams)*6+9)/10) // >= 60% of bigrams, at least 2
+		if hits >= needed && earliest >= 0 {
+			return sliceSnippetAround(text, earliest), true
+		}
+	}
+	return "", false
+}
+
+func sliceSnippetAround(text string, byteIdx int) string {
 	runes := []rune(text)
-	runeOffset := len([]rune(text[:idx]))
+	runeOffset := len([]rune(text[:byteIdx]))
 	start := runeOffset - 20
 	if start < 0 {
 		start = 0
@@ -1352,7 +1397,29 @@ func makeSnippet(text, queryLower string) (string, bool) {
 	if end > len(runes) {
 		end = len(runes)
 	}
-	return strings.ReplaceAll(string(runes[start:end]), "\n", " "), true
+	return strings.ReplaceAll(string(runes[start:end]), "\n", " ")
+}
+
+func cjkBigrams(s string) []string {
+	var run []rune
+	var out []string
+	flush := func() {
+		if len(run) >= 2 {
+			for i := 0; i < len(run)-1; i++ {
+				out = append(out, string(run[i:i+2]))
+			}
+		}
+		run = run[:0]
+	}
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			run = append(run, r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
 }
 
 func truncateRunes(s string, max int) string {

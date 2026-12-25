@@ -71,6 +71,7 @@ func New(svc *service.CoreService) http.Handler {
 		writeJSON(w, 201, result)
 	})
 	v1.HandleFunc("POST /v1/rooms/{id}/chat", s.handleSendChat)
+	v1.HandleFunc("GET /v1/rooms/{id}/receipts/{client_id}", s.handleGetClientReceipt)
 	v1.HandleFunc("DELETE /v1/rooms/{id}/chat", s.handleStopChat)
 	v1.HandleFunc("POST /v1/rooms/{id}/turn-page", s.handleTurnPage)
 	v1.HandleFunc("GET /v1/rooms/{id}/files", s.handleRoomFiles)
@@ -98,7 +99,41 @@ func New(svc *service.CoreService) http.Handler {
 	v1.HandleFunc("GET /v1/ws", s.handleWS)
 
 	mux.Handle("/v1/", s.authMiddleware(v1))
-	return s.corsMiddleware(mux)
+	return s.originGuardMiddleware(s.corsMiddleware(mux))
+}
+
+func (s *Server) originGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedHost(r.Host) {
+			writeErr(w, http.StatusForbidden, "forbidden host")
+			return
+		}
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" && !isAllowedOrigin(origin) {
+			writeErr(w, http.StatusForbidden, "forbidden origin")
+			return
+		}
+		if fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); fetchSite == "cross-site" || fetchSite == "same-site" {
+			writeErr(w, http.StatusForbidden, "forbidden cross-site request")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAllowedHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return true
+	}
+	if strings.HasPrefix(h, "[") {
+		if end := strings.Index(h, "]"); end > 0 {
+			h = h[1:end]
+		}
+	} else if colon := strings.LastIndex(h, ":"); colon > 0 {
+		h = h[:colon]
+	}
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
@@ -140,15 +175,15 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 }
 
 func isAllowedOrigin(origin string) bool {
-	if origin == "" || origin == "null" {
+	if origin == "" {
 		return true
 	}
-	for _, p := range []string{"http://127.0.0.1:", "http://localhost:", "http://[::1]:", "https://127.0.0.1:", "https://localhost:"} {
+	for _, p := range []string{"http://127.0.0.1:", "http://localhost:", "http://[::1]:", "https://127.0.0.1:", "https://localhost:", "https://[::1]:"} {
 		if strings.HasPrefix(origin, p) {
 			return true
 		}
 	}
-	return origin == "http://127.0.0.1" || origin == "http://localhost"
+	return origin == "http://127.0.0.1" || origin == "http://localhost" || origin == "http://[::1]"
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -325,11 +360,21 @@ func (s *Server) handleSendChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.svc.SendChat(r.PathValue("id"), req); err != nil {
+	receipt, err := s.svc.SendChatWithReceipt(r.PathValue("id"), req)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+func (s *Server) handleGetClientReceipt(w http.ResponseWriter, r *http.Request) {
+	receipt, err := s.svc.GetClientReceipt(r.PathValue("id"), r.PathValue("client_id"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
 func (s *Server) handleStopChat(w http.ResponseWriter, r *http.Request) {

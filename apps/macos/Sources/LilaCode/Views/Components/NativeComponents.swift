@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Coherent Apple Fluid Interfaces motion system:
@@ -143,15 +144,19 @@ public struct MemberAvatar: View {
     }
 }
 
-/// 120Hz GPU-accelerated shimmer text sweep (automatically quiet static text when Reduce Motion is enabled).
+/// Zero-wake Core Animation shimmer text sweep (inspired by Alma PM-429 & PM-432):
+/// Runs entirely inside WindowServer's QuartzCore render server capped at 30fps — 0% main-thread CPU
+/// while waiting for AI replies. Falls back to static secondary text when Reduce Motion is enabled.
 public struct ShimmerText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let text: String
     public var font: Font = .system(size: 12.5, weight: .medium)
+    public var nsFont: NSFont
 
-    public init(_ text: String, font: Font = .system(size: 12.5, weight: .medium)) {
+    public init(_ text: String, font: Font = .system(size: 12.5, weight: .medium), size: CGFloat = 12.5, weight: NSFont.Weight = .medium) {
         self.text = text
         self.font = font
+        self.nsFont = NSFont.systemFont(ofSize: size, weight: weight)
     }
 
     public var body: some View {
@@ -160,26 +165,212 @@ public struct ShimmerText: View {
                 .font(font)
                 .foregroundStyle(Radix.textSecondary.color)
         } else {
-            TimelineView(.animation) { timeline in
-                let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-                let start = phase * 2.4 - 0.7
-                Text(text)
-                    .font(font)
-                    .foregroundStyle(Radix.textSecondary.color)
-                    .overlay {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: max(0, start - 0.22)),
-                                .init(color: Radix.textPrimary.color.opacity(0.92), location: max(0, min(1, start))),
-                                .init(color: .clear, location: min(1, start + 0.22)),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .mask {
-                            Text(text).font(font)
-                        }
-                    }
+            AmbientShimmerRepresentable(text: text, font: nsFont)
+                .fixedSize()
+        }
+    }
+}
+
+private struct AmbientShimmerRepresentable: NSViewRepresentable {
+    let text: String
+    let font: NSFont
+
+    func makeNSView(context: Context) -> ShimmerLabelView {
+        ShimmerLabelView(text: text, font: font)
+    }
+
+    func updateNSView(_ nsView: ShimmerLabelView, context: Context) {
+        nsView.update(text: text, font: font)
+    }
+
+    final class ShimmerLabelView: NSView {
+        private let baseLabel = NSTextField(labelWithString: "")
+        private let highlightLabel = NSTextField(labelWithString: "")
+        private let maskGradient = CAGradientLayer()
+
+        init(text: String, font: NSFont) {
+            super.init(frame: .zero)
+            wantsLayer = true
+
+            for lbl in [baseLabel, highlightLabel] {
+                lbl.isEditable = false
+                lbl.isBordered = false
+                lbl.drawsBackground = false
+                lbl.lineBreakMode = .byTruncatingTail
+                lbl.maximumNumberOfLines = 1
+                lbl.wantsLayer = true
+                addSubview(lbl)
+            }
+
+            maskGradient.colors = [
+                NSColor.clear.cgColor,
+                NSColor.white.cgColor,
+                NSColor.clear.cgColor,
+            ]
+            maskGradient.startPoint = CGPoint(x: 0, y: 0.5)
+            maskGradient.endPoint = CGPoint(x: 1, y: 0.5)
+            maskGradient.locations = [-0.4, -0.2, 0.0]
+            highlightLabel.layer?.mask = maskGradient
+
+            update(text: text, font: font)
+            startSweepAnimation()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func update(text: String, font: NSFont) {
+            if baseLabel.stringValue != text || baseLabel.font != font {
+                baseLabel.stringValue = text
+                baseLabel.font = font
+                highlightLabel.stringValue = text
+                highlightLabel.font = font
+                invalidateIntrinsicContentSize()
+                needsLayout = true
+            }
+            applyColors()
+        }
+
+        private func applyColors() {
+            baseLabel.textColor = Radix.textSecondary.nsColor
+            highlightLabel.textColor = Radix.textPrimary.nsColor
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyColors()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                startSweepAnimation()
+            } else {
+                maskGradient.removeAnimation(forKey: "lila.shimmer")
+            }
+        }
+
+        override var intrinsicContentSize: NSSize {
+            baseLabel.intrinsicContentSize
+        }
+
+        override func layout() {
+            super.layout()
+            baseLabel.frame = bounds
+            highlightLabel.frame = bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            maskGradient.frame = bounds
+            CATransaction.commit()
+        }
+
+        private func startSweepAnimation() {
+            guard maskGradient.animation(forKey: "lila.shimmer") == nil else { return }
+            let anim = CABasicAnimation(keyPath: "locations")
+            anim.fromValue = [-0.55, -0.28, -0.02]
+            anim.toValue = [1.02, 1.28, 1.55]
+            anim.duration = 1.8
+            anim.repeatCount = .infinity
+            anim.isRemovedOnCompletion = false
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+            maskGradient.add(anim, forKey: "lila.shimmer")
+        }
+    }
+}
+
+/// Zero-wake Core Animation three-dot breathing indicator (30fps render-server animation, 0% main-thread CPU).
+public struct AmbientThinkingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init() {}
+
+    public var body: some View {
+        if reduceMotion {
+            HStack(spacing: 3.5) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle()
+                        .fill(Radix.textSecondary.color.opacity(0.55))
+                        .frame(width: 4.5, height: 4.5)
+                }
+            }
+        } else {
+            ThinkingDotsRepresentable()
+                .frame(width: 21, height: 10)
+        }
+    }
+}
+
+private struct ThinkingDotsRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> DotsView { DotsView() }
+    func updateNSView(_ nsView: DotsView, context: Context) { nsView.updateColors() }
+
+    final class DotsView: NSView {
+        private var dots: [CALayer] = []
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            guard let root = layer else { return }
+            for i in 0..<3 {
+                let dot = CALayer()
+                dot.frame = CGRect(x: CGFloat(i) * 8.0, y: 2.75, width: 4.5, height: 4.5)
+                dot.cornerRadius = 2.25
+                dot.opacity = 0.35
+                root.addSublayer(dot)
+                dots.append(dot)
+            }
+            updateColors()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func updateColors() {
+            let color = Radix.textSecondary.nsColor.cgColor
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for dot in dots {
+                dot.backgroundColor = color
+            }
+            CATransaction.commit()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                startAnimations()
+            } else {
+                for dot in dots { dot.removeAnimation(forKey: "lila.pulse") }
+            }
+        }
+
+        private func startAnimations() {
+            let baseTime = CACurrentMediaTime()
+            for (idx, dot) in dots.enumerated() {
+                guard dot.animation(forKey: "lila.pulse") == nil else { continue }
+                let opacityAnim = CAKeyframeAnimation(keyPath: "opacity")
+                opacityAnim.values = [0.28, 1.0, 0.28]
+                opacityAnim.keyTimes = [0.0, 0.5, 1.0]
+
+                let scaleAnim = CAKeyframeAnimation(keyPath: "transform.scale")
+                scaleAnim.values = [0.82, 1.05, 0.82]
+                scaleAnim.keyTimes = [0.0, 0.5, 1.0]
+
+                let group = CAAnimationGroup()
+                group.animations = [opacityAnim, scaleAnim]
+                group.duration = 1.35
+                group.beginTime = baseTime + Double(idx) * 0.2
+                group.repeatCount = .infinity
+                group.isRemovedOnCompletion = false
+                group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                group.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                dot.add(group, forKey: "lila.pulse")
             }
         }
     }

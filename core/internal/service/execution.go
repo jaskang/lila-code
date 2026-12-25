@@ -99,23 +99,50 @@ func (s *CoreService) progress(room string, p protocol.RelayProgress) {
 }
 
 func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error {
+	_, err := s.SendChatWithReceipt(room, req)
+	return err
+}
+
+func (s *CoreService) GetClientReceipt(room, clientMsgID string) (*protocol.ClientMessageReceipt, error) {
+	return s.store.GetClientReceipt(room, strings.TrimSpace(clientMsgID))
+}
+
+func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequest) (protocol.ClientMessageReceipt, error) {
 	proj, err := s.store.GetProjectByRoom(room)
 	if err != nil || proj == nil {
-		return errors.New("群聊不存在")
+		return protocol.ClientMessageReceipt{}, errors.New("群聊不存在")
 	}
 	req.Text = strings.TrimSpace(req.Text)
 	if req.Text == "" && len(req.Attachments) == 0 && req.ContextAction != "compact" {
-		return errors.New("请输入消息内容")
+		return protocol.ClientMessageReceipt{}, errors.New("请输入消息内容")
 	}
+
+	cid := strings.TrimSpace(req.ClientMessageID)
+	committed := false
+	if cid != "" {
+		existing, claimed, err := s.store.ClaimClientMessage(room, cid)
+		if err != nil {
+			return protocol.ClientMessageReceipt{}, err
+		}
+		if !claimed && existing != nil {
+			return *existing, nil
+		}
+		defer func() {
+			if !committed {
+				_ = s.store.ReleaseClientReceipt(room, cid)
+			}
+		}()
+	}
+
 	paths, names, err := s.attachmentPaths(room, req.Attachments)
 	if err != nil {
-		return err
+		return protocol.ClientMessageReceipt{}, err
 	}
-	meta := buildUserMeta(req.Quote, req.References, req.Attachments, names)
+	meta := buildUserMeta(req.Quote, req.References, req.Attachments, names, cid)
 	for i, path := range paths {
 		att, _, err := s.store.GetAttachment(req.Attachments[i])
 		if err != nil || att == nil {
-			return errors.New("附件读取失败")
+			return protocol.ClientMessageReceipt{}, errors.New("附件读取失败")
 		}
 		switch {
 		case att.IsImage:
@@ -128,11 +155,11 @@ func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error 
 	}
 	members, err := s.store.ListMembers()
 	if err != nil || len(members) == 0 {
-		return errors.New("未找到成员配置")
+		return protocol.ClientMessageReceipt{}, errors.New("未找到成员配置")
 	}
 	member := pickMember(members, req.MemberID, req.Text)
 	if req.MemberID != "" && member.ID != req.MemberID {
-		return errors.New("指定成员无效或与点名冲突")
+		return protocol.ClientMessageReceipt{}, errors.New("指定成员无效或与点名冲突")
 	}
 	if req.Steer {
 		s.relayMu.Lock()
@@ -143,69 +170,80 @@ func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error 
 		}
 		s.relayMu.Unlock()
 		if p.WorkerID == "" {
-			return errors.New("当前没有可补充的成员")
+			return protocol.ClientMessageReceipt{}, errors.New("当前没有可补充的成员")
 		}
 		if (req.MemberID != "" || mentionedMember(members, req.Text) != nil) && member.Name != p.MemberName {
-			return fmt.Errorf("%s 正在运行，不能将给 %s 的消息作为补充发送", p.MemberName, member.Name)
+			return protocol.ClientMessageReceipt{}, fmt.Errorf("%s 正在运行，不能将给 %s 的消息作为补充发送", p.MemberName, member.Name)
 		}
 		s.workerMu.Lock()
 		w := s.live[p.WorkerID]
 		s.workerMu.Unlock()
 		if w == nil || p.Stage != "" {
-			return errors.New("当前任务不支持补充消息")
+			return protocol.ClientMessageReceipt{}, errors.New("当前任务不支持补充消息")
 		}
 		if len(req.Audio) > 0 && p.Runtime != protocol.RuntimeCodex {
-			return errors.New("音频输入需要 Codex")
+			return protocol.ClientMessageReceipt{}, errors.New("音频输入需要 Codex")
 		}
 		err = w.session.SendPrompt(context.Background(), runtime.Input{Text: formatTurnInput(req.Text, req.References, req.Quote), Images: req.Images, Audio: req.Audio}, true)
-		if err == nil {
-			_, err = s.emit(room, "user_message", map[string]any{"text": req.Text, "metadata": meta, "topic": r.topic})
+		if err != nil {
+			return protocol.ClientMessageReceipt{}, err
 		}
-		return err
+		env, err := s.emit(room, "user_message", map[string]any{"text": req.Text, "metadata": meta, "topic": r.topic})
+		if err != nil {
+			return protocol.ClientMessageReceipt{}, err
+		}
+		evID := fmt.Sprintf("ev-%d", env.Seq)
+		committed = true
+		if cid != "" {
+			_ = s.store.CompleteClientReceipt(room, cid, evID, env.Seq)
+		}
+		return protocol.ClientMessageReceipt{
+			OK: true, Accepted: true, RoomID: room, ClientMessageID: cid, EventID: evID, Seq: env.Seq, CreatedAt: env.Timestamp,
+		}, nil
 	}
 	if strings.ContainsAny(req.TopicID+req.ForkFrom, "\x00\r\n") || len(req.TopicID) > 240 {
-		return errors.New("话题名称无效")
+		return protocol.ClientMessageReceipt{}, errors.New("话题名称无效")
 	}
 	if req.Workflow != "" {
 		if req.Workflow != "team" && req.Workflow != "research" {
-			return errors.New("未知协作模式")
+			return protocol.ClientMessageReceipt{}, errors.New("未知协作模式")
 		}
 		if req.ContextAction != "" || req.Skill != "" || len(req.Audio) > 0 {
-			return errors.New("协作模式不支持会话操作、指定技能或音频")
+			return protocol.ClientMessageReceipt{}, errors.New("协作模式不支持会话操作、指定技能或音频")
 		}
 		if req.Workflow == "team" && proj.Overview {
-			return errors.New("请在项目中启动开发协作")
+			return protocol.ClientMessageReceipt{}, errors.New("请在项目中启动开发协作")
 		}
 		member = pickMember(members, "", "@Codex")
 		if _, err := s.resolve(pickMember(members, "", "@Antigravity"), protocol.SendChatRequest{}); err != nil {
-			return err
+			return protocol.ClientMessageReceipt{}, err
 		}
 	}
 	cfg, err := s.resolve(member, req)
 	if err != nil {
-		return err
+		return protocol.ClientMessageReceipt{}, err
 	}
 	if req.ContextAction != "" {
 		if cfg.Runtime != protocol.RuntimeCodex {
-			return errors.New("会话操作需要 Codex")
+			return protocol.ClientMessageReceipt{}, errors.New("会话操作需要 Codex")
 		}
 		all, err := s.threads(room)
 		if err != nil {
-			return err
+			return protocol.ClientMessageReceipt{}, err
 		}
 		current := all[threadKey(req.TopicID, member.Name, cfg.Runtime)]
 		switch req.ContextAction {
 		case "fork":
 			if req.TopicID == "" || current.Native != "" || all[threadKey(req.ForkFrom, member.Name, cfg.Runtime)].Native == "" {
-				return errors.New("请选择已有源会话，填写新的分叉名称")
+				return protocol.ClientMessageReceipt{}, errors.New("请选择已有源会话，填写新的分叉名称")
 			}
 		case "compact":
 			if current.Native == "" || req.Text != "" || len(paths) > 0 {
-				return errors.New("只能单独压缩已有会话")
+				return protocol.ClientMessageReceipt{}, errors.New("只能单独压缩已有会话")
 			}
 			req.Text = "压缩上下文"
 		default:
-			return errors.New("未知会话操作")
+			return protocol.ClientMessageReceipt{}, errors.New("未知会话操作")
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -213,7 +251,7 @@ func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error 
 	if s.stopping || s.relays[room] != nil {
 		s.relayMu.Unlock()
 		cancel()
-		return errors.New("当前成员正在运行，请等待完成或点击停止")
+		return protocol.ClientMessageReceipt{}, errors.New("当前成员正在运行，请等待完成或点击停止")
 	}
 	s.tasks.Add(1)
 	s.relays[room] = &activeRelay{cancel: cancel, topic: req.TopicID}
@@ -230,7 +268,12 @@ func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error 
 	env, err := s.emit(room, "user_message", map[string]any{"text": req.Text, "metadata": meta, "topic": req.TopicID, "action": req.ContextAction})
 	if err != nil {
 		finish()
-		return err
+		return protocol.ClientMessageReceipt{}, err
+	}
+	evID := fmt.Sprintf("ev-%d", env.Seq)
+	committed = true
+	if cid != "" {
+		_ = s.store.CompleteClientReceipt(room, cid, evID, env.Seq)
 	}
 	req.Sequence = env.Seq
 	go func() {
@@ -250,7 +293,9 @@ func (s *CoreService) SendChat(room string, req protocol.SendChatRequest) error 
 			_, _ = s.emit(room, "worker_error", map[string]string{"worker_id": "", "author": member.Name, "message": err.Error()})
 		}
 	}()
-	return nil
+	return protocol.ClientMessageReceipt{
+		OK: true, Accepted: true, RoomID: room, ClientMessageID: cid, EventID: evID, Seq: env.Seq, CreatedAt: env.Timestamp,
+	}, nil
 }
 
 func (s *CoreService) single(ctx context.Context, proj protocol.Project, m protocol.Member, req protocol.SendChatRequest, cfg protocol.MemberModel) error {

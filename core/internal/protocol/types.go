@@ -335,6 +335,7 @@ type SendChatRequest struct {
 	Sequence      int64    `json:"-"`
 
 	Text             string        `json:"text"`
+	ClientMessageID  string        `json:"client_message_id,omitempty"`
 	MemberID         string        `json:"member_id,omitempty"`
 	Runtime          RuntimeKind   `json:"runtime,omitempty"`
 	Model            string        `json:"model,omitempty"`
@@ -345,6 +346,17 @@ type SendChatRequest struct {
 	TopicID          string        `json:"topic_id,omitempty"`
 	ReplyToMessageID string        `json:"reply_to_message_id,omitempty"`
 	Steer            bool          `json:"steer,omitempty"`
+}
+
+type ClientMessageReceipt struct {
+	OK              bool      `json:"ok"`
+	Accepted        bool      `json:"accepted"`
+	Duplicate       bool      `json:"duplicate,omitempty"`
+	RoomID          string    `json:"room_id"`
+	ClientMessageID string    `json:"client_message_id,omitempty"`
+	EventID         string    `json:"event_id,omitempty"`
+	Seq             int64     `json:"seq,omitempty"`
+	CreatedAt       time.Time `json:"created_at,omitempty"`
 }
 
 type TurnPageRequest struct {

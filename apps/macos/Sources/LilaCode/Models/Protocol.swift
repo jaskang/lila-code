@@ -126,10 +126,43 @@ public struct UserMessageMeta: Codable, Sendable, Equatable {
     public let references: [String]?
     public let attachments: [String]?
     public var attachmentNames: [String]? = nil
+    public var clientMessageID: String? = nil
+
+    public init(
+        quote: MessageQuote? = nil,
+        references: [String]? = nil,
+        attachments: [String]? = nil,
+        attachmentNames: [String]? = nil,
+        clientMessageID: String? = nil
+    ) {
+        self.quote = quote
+        self.references = references
+        self.attachments = attachments
+        self.attachmentNames = attachmentNames
+        self.clientMessageID = clientMessageID
+    }
 
     enum CodingKeys: String, CodingKey {
         case quote, references, attachments
         case attachmentNames = "attachment_names"
+        case clientMessageID = "client_message_id"
+    }
+}
+
+public struct ClientMessageReceipt: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let accepted: Bool
+    public let duplicate: Bool?
+    public let roomID: String?
+    public let clientMessageID: String?
+    public let eventID: String?
+    public let seq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, accepted, duplicate, seq
+        case roomID = "room_id"
+        case clientMessageID = "client_message_id"
+        case eventID = "event_id"
     }
 }
 

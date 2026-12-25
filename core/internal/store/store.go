@@ -166,6 +166,16 @@ func (s *Store) migrate() error {
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);
+
+	CREATE TABLE IF NOT EXISTS client_receipts (
+		room_id TEXT NOT NULL,
+		client_message_id TEXT NOT NULL,
+		event_id TEXT NOT NULL DEFAULT '',
+		seq INTEGER NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'pending',
+		created_at TEXT NOT NULL,
+		PRIMARY KEY (room_id, client_message_id)
+	);
 	`
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -1118,6 +1128,97 @@ func (s *Store) SetKV(key, value string) error {
 	defer s.mu.Unlock()
 	_, err := s.db.Exec("INSERT OR REPLACE INTO app_kv (key, value) VALUES (?, ?)", key, value)
 	return err
+}
+
+// --- Client Message Idempotency Receipts ---
+
+func (s *Store) ClaimClientMessage(roomID, clientMsgID string) (*protocol.ClientMessageReceipt, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var eventID, status, created string
+	var seq int64
+	err := s.db.QueryRow(
+		`SELECT event_id, seq, status, created_at FROM client_receipts WHERE room_id = ? AND client_message_id = ?`,
+		roomID, clientMsgID,
+	).Scan(&eventID, &seq, &status, &created)
+	if err == nil {
+		return &protocol.ClientMessageReceipt{
+			OK:              true,
+			Accepted:        true,
+			Duplicate:       true,
+			RoomID:          roomID,
+			ClientMessageID: clientMsgID,
+			EventID:         eventID,
+			Seq:             seq,
+			CreatedAt:       parseTime(created),
+		}, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.Exec(
+		`INSERT INTO client_receipts(room_id, client_message_id, event_id, seq, status, created_at) VALUES(?, ?, '', 0, 'pending', ?)`,
+		roomID, clientMsgID, now,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, true, nil
+}
+
+func (s *Store) CompleteClientReceipt(roomID, clientMsgID, eventID string, seq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(
+		`UPDATE client_receipts SET event_id = ?, seq = ?, status = 'accepted' WHERE room_id = ? AND client_message_id = ?`,
+		eventID, seq, roomID, clientMsgID,
+	)
+	return err
+}
+
+func (s *Store) ReleaseClientReceipt(roomID, clientMsgID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(
+		`DELETE FROM client_receipts WHERE room_id = ? AND client_message_id = ? AND status = 'pending'`,
+		roomID, clientMsgID,
+	)
+	return err
+}
+
+func (s *Store) GetClientReceipt(roomID, clientMsgID string) (*protocol.ClientMessageReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var eventID, status, created string
+	var seq int64
+	err := s.db.QueryRow(
+		`SELECT event_id, seq, status, created_at FROM client_receipts WHERE room_id = ? AND client_message_id = ?`,
+		roomID, clientMsgID,
+	).Scan(&eventID, &seq, &status, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &protocol.ClientMessageReceipt{
+			OK:              true,
+			Accepted:        false,
+			RoomID:          roomID,
+			ClientMessageID: clientMsgID,
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.ClientMessageReceipt{
+		OK:              true,
+		Accepted:        status == "accepted" || status == "pending",
+		RoomID:          roomID,
+		ClientMessageID: clientMsgID,
+		EventID:         eventID,
+		Seq:             seq,
+		CreatedAt:       parseTime(created),
+	}, nil
 }
 
 // --- helpers ---
