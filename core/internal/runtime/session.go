@@ -57,6 +57,8 @@ type Event struct {
 	Chunk         string
 	IsThought     bool
 	CommandResult string
+	Command       string
+	ChangedFiles  []string
 	ToolCallID    string
 	ToolLabel     string
 	ToolDetail    string

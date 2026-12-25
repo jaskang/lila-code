@@ -54,10 +54,16 @@ const (
 type HealthResponse struct {
 	ExecutionOptions  bool   `json:"execution_options"`
 	SingleUseApproval bool   `json:"single_use_approval"`
+	IdempotentSend    bool   `json:"idempotent_send"`
+	Briefing          bool   `json:"briefing"`
+	ActiveWork        bool   `json:"active_work"`
+	PagedTranscript   bool   `json:"paged_transcript"`
+	StartedAtUnix     int64  `json:"started_at_unix"`
 	Status            string `json:"status"`
 	Version           string `json:"version"`
 	LatestSeq         int64  `json:"latest_seq"`
 	ActiveWorkers     int    `json:"active_workers"`
+	ActiveTasks       int    `json:"active_tasks"`
 }
 
 type Project struct {
@@ -135,6 +141,13 @@ type TranscriptEntry struct {
 	EntryKind  string          `json:"entry_kind,omitempty"` // "message" | "tool" | "error" | "turn_page"
 	Metadata   json.RawMessage `json:"metadata,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
+}
+
+type TranscriptPage struct {
+	Entries    []TranscriptEntry `json:"entries"`
+	HasMore    bool              `json:"has_more"`
+	OldestSeq  int64             `json:"oldest_seq"`
+	TotalCount int               `json:"total_count"`
 }
 
 type WorkerSession struct {
@@ -267,6 +280,74 @@ type WorkspaceSnapshot struct {
 	Activity     map[string]WorkerStatus  `json:"activity"`
 	Relays       map[string]RelayProgress `json:"relays"`
 	PendingGates []HumanGate              `json:"pending_gates"`
+}
+
+type BriefingAttentionItem struct {
+	Gate        HumanGate `json:"gate"`
+	ProjectID   string    `json:"project_id"`
+	ProjectName string    `json:"project_name"`
+	MemberName  string    `json:"member_name,omitempty"`
+}
+
+type BriefingWorkingItem struct {
+	ProjectID   string        `json:"project_id"`
+	ProjectName string        `json:"project_name"`
+	RoomID      string        `json:"room_id"`
+	Progress    RelayProgress `json:"progress"`
+}
+
+type BriefingCompletedItem struct {
+	Status      string    `json:"status,omitempty"`
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	ProjectName string    `json:"project_name"`
+	RoomID      string    `json:"room_id"`
+	MemberName  string    `json:"member_name"`
+	Summary     string    `json:"summary"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+type WorkspaceBriefing struct {
+	NeedsYou  []BriefingAttentionItem `json:"needs_you"`
+	Working   []BriefingWorkingItem   `json:"working"`
+	Completed []BriefingCompletedItem `json:"completed"`
+	UpdatedAt time.Time               `json:"updated_at"`
+}
+
+type ReceiptStatus string
+
+const (
+	ReceiptVerified ReceiptStatus = "verified" // ✓ real test/build/review passed
+	ReceiptFailed   ReceiptStatus = "failed"   // ! explicit command/review failure
+	ReceiptUnknown  ReceiptStatus = "unknown"  // ? unverified / no check observed
+)
+
+type DeliveryReceipt struct {
+	Status     ReceiptStatus `json:"status"`
+	Kind       string        `json:"kind"` // "test" | "build" | "command" | "review" | "files" | "verification"
+	Label      string        `json:"label"`
+	Detail     string        `json:"detail,omitempty"`
+	RecordedAt time.Time     `json:"recorded_at"`
+}
+
+// ActiveWorkState is Lila Code's 3rd memory layer (task-scoped, persisted in SQLite).
+// Inspired by Alma PM-357: survives turn_page / compaction and member handoffs so
+// saying "继续" or switching members never loses the active task or verification receipts.
+type ActiveWorkState struct {
+	Topic           string            `json:"topic"`
+	TaskID          string            `json:"task_id"`
+	RoomID          string            `json:"room_id"`
+	OriginalRequest string            `json:"original_request"`
+	Status          string            `json:"status"` // "idle" | "in_progress" | "waiting_user" | "completed" | "failed" | "stopped" | "interrupted" | "unverified"
+	Done            []string          `json:"done"`
+	InProgress      string            `json:"in_progress,omitempty"`
+	NotDone         []string          `json:"not_done,omitempty"`
+	WaitingOn       string            `json:"waiting_on,omitempty"`
+	NextAction      string            `json:"next_action,omitempty"`
+	HardFacts       []string          `json:"hard_facts,omitempty"`
+	Receipts        []DeliveryReceipt `json:"receipts,omitempty"`
+	LastMember      string            `json:"last_member,omitempty"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 type ProjectFileResponse struct {

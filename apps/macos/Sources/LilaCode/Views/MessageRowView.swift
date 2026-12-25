@@ -229,6 +229,12 @@ private struct AssistantMessageRow: View {
                 }
                 .frame(height: 28, alignment: .leading)
 
+                if let configuration = block.configuration, !configuration.isEmpty {
+                    DisclosureGroup("执行配置") { Text(configuration).textSelection(.enabled) }
+                        .font(.caption)
+                        .foregroundStyle(Radix.textSecondary.color)
+                }
+
                 // Unified collapsible Trace (transparent, zero hover jitter, deduplicated steps)
                 if !block.steps.isEmpty {
                     ExecutionTraceView(
@@ -478,6 +484,7 @@ public struct ExecutionTraceView: View {
 /// Minimal Confirmation box for mandatory outbound/command approvals; collapses to a single ✓ Trace line once resolved.
 public struct ConfirmationCardView: View {
     public let gate: HumanGate
+    public let indented: Bool
     @Environment(AppStore.self) private var store
     @State private var answers: [String: String] = [:]
     @State private var form = "{}"
@@ -491,7 +498,10 @@ public struct ConfirmationCardView: View {
     @State private var comment = ""
     @State private var submitting = false
 
-    public init(gate: HumanGate) { self.gate = gate }
+    public init(gate: HumanGate, indented: Bool = true) {
+        self.gate = gate
+        self.indented = indented
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -533,7 +543,13 @@ public struct ConfirmationCardView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(gate.artifactRefs, id: \.self) { ref in
                         Button {
-                            Task { await store.openArtifactReader(name: ref) }
+                            Task {
+                                if gate.roomID != store.activeRoomID,
+                                   let targetProject = store.projects.first(where: { $0.chatID == gate.roomID }) {
+                                    await store.selectProject(targetProject.id)
+                                }
+                                await store.openArtifactReader(name: ref)
+                            }
                         } label: {
                             Label(ref, systemImage: "doc.text")
                                 .lineLimit(1).truncationMode(.middle).help(ref)
@@ -612,7 +628,7 @@ public struct ConfirmationCardView: View {
                         .strokeBorder(Radix.borderControl.color, lineWidth: 1)
                 )
         )
-        .padding(.leading, 39)
+        .padding(.leading, indented ? 39 : 0)
     }
 }
 

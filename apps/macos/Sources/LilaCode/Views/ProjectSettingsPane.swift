@@ -108,6 +108,36 @@ public struct ProjectSettingsPane: View {
     @ViewBuilder
     private var memoryTabContent: some View {
         @Bindable var session = store.edits
+        if let aw = store.activeWork, aw.hasContent {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("当前任务态 · Active Work")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Radix.textSecondary.color)
+                    Spacer()
+                    Button("清除") {
+                        Task { await store.clearActiveWork() }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Radix.textSecondary.color)
+                    .buttonStyle(.plain)
+                }
+
+                ActiveWorkDetailBody(work: aw)
+                    .padding(11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Radix.panelBackground.color)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5)
+                            )
+                    )
+            }
+
+            Divider()
+        }
+
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("方案与文档 (.md)")

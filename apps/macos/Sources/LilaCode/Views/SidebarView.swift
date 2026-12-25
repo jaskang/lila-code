@@ -4,8 +4,45 @@ public struct SidebarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @State private var quotaPopoverOpen = false
+    @State private var pinnedProjectOrder: [String] = []
 
     public init() {}
+
+    private var pendingRoomIDs: Set<String> {
+        Set(store.gates.filter { $0.status == .pending }.map(\.roomID))
+    }
+
+    private var runningRoomIDs: Set<String> {
+        Set(store.relays.keys)
+    }
+
+    private var orderedUserProjects: [Project] {
+        AttentionProjectOrderer.ordered(
+            projects: store.userProjects,
+            pendingRoomIDs: pendingRoomIDs,
+            runningRoomIDs: runningRoomIDs,
+            selectedProjectID: store.selectedProjectID,
+            previousOrder: pinnedProjectOrder
+        )
+    }
+
+    private var totalNeedsYouCount: Int {
+        store.briefing.needsYou.count
+    }
+
+    private func lilaSubtitle(for lila: Project) -> String {
+        if let relay = store.relays[lila.chatID] {
+            return "\(relay.memberName) 运行中"
+        }
+        if totalNeedsYouCount > 0 {
+            return "有 \(totalNeedsYouCount) 件事需要你决定"
+        }
+        let workingProjects = store.relays.count
+        if workingProjects > 0 {
+            return "\(workingProjects) 个项目正在执行"
+        }
+        return "跨项目汇总与主动提醒"
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -73,8 +110,9 @@ public struct SidebarView: View {
                     SidebarRoomRow(
                         project: lila,
                         isSelected: store.selectedProjectID == lila.id,
-                        subtitle: store.relays[lila.chatID].map { "\($0.memberName) 运行中" } ?? "跨项目汇总与主动提醒",
-                        pendingCount: store.gates.filter { $0.roomID == lila.chatID && $0.status == .pending }.count
+                        subtitle: lilaSubtitle(for: lila),
+                        pendingCount: totalNeedsYouCount,
+                        overrideSubtitleForPending: false
                     ) {
                         Task { await store.selectProject(lila.id) }
                     }
@@ -106,10 +144,12 @@ public struct SidebarView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 2)
 
-                // Flat 1-chat-per-project list
+                // Flat 1-chat-per-project list (attention-ordered with selected row pinned)
+                let visibleProjects = orderedUserProjects
+                let visibleIDs = visibleProjects.map(\.id)
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 3) {
-                        ForEach(store.userProjects) { proj in
+                        ForEach(visibleProjects) { proj in
                             let relay = store.relays[proj.chatID]
                             let pending = store.gates.filter { $0.roomID == proj.chatID && $0.status == .pending }.count
                             SidebarRoomRow(
@@ -130,6 +170,13 @@ public struct SidebarView: View {
                         }
                     }
                     .padding(.vertical, 2)
+                    .animation(AppleMotion.panel, value: visibleIDs)
+                }
+                .onAppear {
+                    pinnedProjectOrder = visibleIDs
+                }
+                .onChange(of: visibleIDs) { _, newOrder in
+                    pinnedProjectOrder = newOrder
                 }
             }
             .padding(.leading, 10)
@@ -249,6 +296,7 @@ private struct SidebarRoomRow: View {
     let isSelected: Bool
     let subtitle: String
     let pendingCount: Int
+    var overrideSubtitleForPending: Bool = true
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -281,7 +329,8 @@ private struct SidebarRoomRow: View {
                         .lineLimit(1)
 
                     if pendingCount > 0 || !subtitle.isEmpty {
-                        Text(pendingCount > 0 ? "等待确认" : subtitle)
+                        let shownSubtitle = (pendingCount > 0 && overrideSubtitleForPending) ? "等待确认" : subtitle
+                        Text(shownSubtitle)
                             .font(.system(size: 12))
                             .foregroundStyle(pendingCount > 0 || subtitle == "上次执行失败" ? Radix.amber11.color : Radix.textSecondary.color)
                             .lineLimit(1)
@@ -293,10 +342,17 @@ private struct SidebarRoomRow: View {
                 if pendingCount > 0 {
                     Text("\(pendingCount)")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Radix.paneBackground.color)
+                        .foregroundStyle(Radix.amber11.color)
                         .padding(.horizontal, 6)
                         .frame(height: 17)
-                        .background(Capsule().fill(Radix.textPrimary.color))
+                        .background(
+                            Capsule()
+                                .fill(Radix.amber3.color)
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Radix.amber7.color, lineWidth: 0.5)
+                                )
+                        )
                         .contentTransition(.numericText())
                 }
             }

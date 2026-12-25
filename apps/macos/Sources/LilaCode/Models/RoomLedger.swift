@@ -6,11 +6,17 @@ import Foundation
 public struct RoomLedger: Sendable {
     private var liveWrites: [String: Date] = [:]
     private var tombstones: Set<String> = []
+    private var closedTurns: [String: Int64] = [:]
+
+    mutating func closeTurn(workerID: String, seq: Int64) {
+        closedTurns[workerID] = max(seq, closedTurns[workerID] ?? 0)
+    }
 
     public init() {}
 
     public mutating func reset() {
         liveWrites.removeAll(keepingCapacity: true)
+        closedTurns.removeAll(keepingCapacity: true)
         tombstones.removeAll(keepingCapacity: true)
     }
 
@@ -22,6 +28,23 @@ public struct RoomLedger: Sendable {
     public mutating func addTombstone(id: String) {
         liveWrites.removeValue(forKey: id)
         tombstones.insert(id)
+    }
+
+    /// Mirror Core's per-worker prose segments. Another worker's message does not end this one.
+    mutating func append(_ delta: TranscriptEntry, to entries: inout [TranscriptEntry]) {
+        if let index = entries.lastIndex(where: {
+            $0.workerID == delta.workerID || $0.role == "user" || $0.entryKind == "turn_page"
+        }), entries[index].seq > (closedTurns[delta.workerID ?? ""] ?? 0),
+           entries[index].role == "assistant", entries[index].isThought == delta.isThought,
+           !entries[index].isTool, !entries[index].isError {
+            guard delta.seq > entries[index].seq else { return }
+            markLiveWrite(id: entries[index].id)
+            entries[index].text += delta.text
+            entries[index].seq = delta.seq
+        } else {
+            markLiveWrite(id: delta.id)
+            entries.append(delta)
+        }
     }
 
     /// Merges a server transcript snapshot (fetched starting at `requestedAt`) against the live
@@ -49,27 +72,22 @@ public struct RoomLedger: Sendable {
             // Never let a stale snapshot fetched before a newer live write truncate the streamed text.
             if let existingIdx = indexByID[entry.id] {
                 if entry.role == "assistant", !entry.isTool, !entry.isError,
-                   let writtenAt, writtenAt > requestedAt,
-                   entry.text.count > merged[existingIdx].text.count {
-                    merged[existingIdx].text = entry.text
+                   entry.seq > merged[existingIdx].seq ||
+                   (entry.seq == merged[existingIdx].seq && (writtenAt ?? .distantPast) > requestedAt &&
+                    entry.text.utf8.count > merged[existingIdx].text.utf8.count) {
+                    merged[existingIdx] = entry
                 }
                 continue
             }
 
-            // Case 2: Optimistic user bubble — drop once the server snapshot includes a matching user
-            // message (by clientMessageID or text near the same seq); otherwise preserve if sent at/after requestedAt.
+            // Even a newer snapshot may have started while attachments were uploading.
             if entry.id.hasPrefix("optimistic-") {
-                let serverHasMatchingUser = merged.contains { s in
-                    guard s.role == "user" else { return false }
-                    if let cid = entry.metadata?.clientMessageID, !cid.isEmpty, s.metadata?.clientMessageID == cid {
-                        return true
-                    }
-                    return s.text == entry.text && s.seq >= max(1, entry.seq - 2)
+                let matched = merged.contains { item in
+                    guard item.role == "user" else { return false }
+                    if let id = entry.metadata?.clientMessageID { return item.metadata?.clientMessageID == id }
+                    return item.text == entry.text && item.seq >= entry.seq - 2
                 }
-                if serverHasMatchingUser {
-                    continue
-                }
-                if let writtenAt, writtenAt >= requestedAt {
+                if !matched {
                     indexByID[entry.id] = merged.count
                     merged.append(entry)
                 }
@@ -89,7 +107,7 @@ public struct RoomLedger: Sendable {
                !merged[tailIdx].isError,
                merged[tailIdx].workerID == entry.workerID,
                merged[tailIdx].isThought == entry.isThought,
-               merged[tailIdx].seq <= entry.seq,
+               merged[tailIdx].firstSeq == entry.firstSeq,
                entry.text.hasPrefix(merged[tailIdx].text) {
                 if entry.text.count > merged[tailIdx].text.count {
                     merged[tailIdx].text = entry.text
@@ -105,11 +123,32 @@ public struct RoomLedger: Sendable {
         // Preserve stable seq ordering
         return merged.enumerated()
             .sorted { lhs, rhs in
-                if lhs.element.seq != rhs.element.seq {
-                    return lhs.element.seq < rhs.element.seq
+                if lhs.element.firstSeq != rhs.element.firstSeq {
+                    return lhs.element.firstSeq < rhs.element.firstSeq
                 }
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
+    }
+}
+
+extension TranscriptPage {
+    /// A reconnect may skip more than one page. Only an overlapping stable ID
+    /// proves the two windows touch, since event sequences span all rooms.
+    @MainActor
+    func backfilled(through anchor: String?, previous: (Int64) async throws -> TranscriptPage) async throws -> TranscriptPage {
+        guard let anchor else { return self }
+        var page = self
+        var pages = [entries]
+        while page.hasMore && !page.entries.contains(where: { $0.id == anchor }) {
+            let older = try await previous(page.oldestSeq)
+            guard older.oldestSeq > 0, older.oldestSeq < page.oldestSeq else {
+                throw CoreClientError(message: "历史消息分页游标未前进，请重试")
+            }
+            pages.append(older.entries)
+            page = older
+        }
+        return TranscriptPage(entries: pages.reversed().flatMap { $0 }, hasMore: page.hasMore,
+                              oldestSeq: page.oldestSeq, totalCount: totalCount)
     }
 }

@@ -58,7 +58,29 @@ struct ChatDraft: Equatable {
     var quote: MessageQuote?
     var references: [String] = []
     var files: [URL] = []
-    var clientMessageID: String? = nil
+    struct Intent: Equatable {
+        let text: String
+        let quote: MessageQuote?
+        let references: [String]
+        let files: [URL]
+        let memberID: String?
+        let options: ExecutionOptions
+        let steer: Bool
+    }
+    private(set) var intent: Intent?
+    private(set) var clientMessageID: String?
+    var uploaded: [String] = []
+
+    mutating func prepare(memberID: String?, options: ExecutionOptions, references: [String], steer: Bool) -> String {
+        let next = Intent(text: text, quote: quote, references: references, files: files,
+                          memberID: memberID, options: options, steer: steer)
+        if next == intent, let clientMessageID { return clientMessageID }
+        let id = UUID().uuidString
+        uploaded = []
+        intent = next
+        clientMessageID = id
+        return id
+    }
 }
 
 @Observable final class ProjectEdits {
@@ -80,7 +102,14 @@ public final class AppStore {
     // Connection & daemon state
     public var connected = false
     private(set) var legacyCore = false
-    var execution = ExecutionOptions()
+    var execution = ExecutionOptions() {
+        didSet {
+            if execution.topic != oldValue.topic {
+                activeWork = nil
+                Task { await refreshActiveWork() }
+            }
+        }
+    }
     private var savedExecution: [String: ExecutionOptions] = [:]
     var threads: [TaskThread] = []
     var usage: ContextUsage?
@@ -100,7 +129,10 @@ public final class AppStore {
     public var globalSettingsTab: GlobalSettingsTab = .engines
     public var commandPaletteOpen = false
     public var findBarOpen = false {
-        didSet { if !findBarOpen { findQuery = "" } }
+        didSet {
+            if findBarOpen && hasOlderMessages { loadSearchHistory() }
+            if !findBarOpen { findQuery = ""; historyLoad?.cancel() }
+        }
     }
     var turnPageOpen = false
     var roomLoadError: String?
@@ -122,6 +154,30 @@ public final class AppStore {
     public var activity: [String: WorkerStatus] = [:]
     public var relays: [String: RelayProgress] = [:]
     public var gates: [HumanGate] = []
+    private var latestBriefing: WorkspaceBriefing = .empty
+    private var attentionRequest = UUID()
+    public var briefing: WorkspaceBriefing {
+        let pending = gates.filter { $0.status == .pending }.compactMap { gate -> BriefingAttentionItem? in
+            guard let project = projects.first(where: { $0.chatID == gate.roomID }) else { return nil }
+            let member = latestBriefing.needsYou.first { $0.gate.id == gate.id }?.memberName
+            return BriefingAttentionItem(gate: gate, projectID: project.id, projectName: project.name, memberName: member)
+        }
+        return WorkspaceBriefing(needsYou: pending, working: latestBriefing.working,
+                                 completed: latestBriefing.completed, updatedAt: latestBriefing.updatedAt)
+    }
+
+    func mergeGates(_ incoming: [HumanGate]) {
+        var byID = Dictionary(uniqueKeysWithValues: gates.map { ($0.id, $0) })
+        for gate in incoming where gate.version >= (byID[gate.id]?.version ?? -1) {
+            byID[gate.id] = gate
+        }
+        let rooms = Set(projects.map(\.chatID))
+        var seen = Set<String>()
+        gates = (incoming + gates).compactMap { gate in
+            guard rooms.contains(gate.roomID), seen.insert(gate.id).inserted else { return nil }
+            return byID[gate.id]
+        }
+    }
 
     public var selectedProjectID: String?
     public var transcript: [TranscriptEntry] = [] {
@@ -130,6 +186,11 @@ public final class AppStore {
         }
     }
     public private(set) var groupedBlocks: [ChatBlock] = []
+    public var hasOlderMessages = false
+    public var oldestLoadedSeq: Int64 = 0
+    public var totalTranscriptCount = 0
+    public var loadingOlderMessages = false
+    public var activeWork: ActiveWorkState?
     public var artifacts: [ArtifactSummary] = []
     public var roomFiles: [RepoFileEntry] = []
 
@@ -191,7 +252,12 @@ public final class AppStore {
     private var toastTask: Task<Void, Never>?
     private var resizeQuietTask: Task<Void, Never>?
     private var roomLedger = RoomLedger()
-    private var pendingDelta: (roomID: String, workerID: String, author: String, isThought: Bool, seq: Int64, text: String)?
+    private var roomGeneration = UUID()
+    private var lastWindowAnchor: String?
+    private var snapshotSeq: Int64 = 0
+    private var historyLoad: Task<Void, Never>?
+    private var workLoadID = UUID()
+    private var pendingDelta: (roomID: String, workerID: String, author: String, isThought: Bool, first: Int64, seq: Int64, text: String)?
     private var deltaFlushTask: Task<Void, Never>?
 
     public init(client: CoreClient? = nil) {
@@ -330,12 +396,15 @@ public final class AppStore {
     public func refreshAll() async {
         guard let client else { return }
         do {
+            let request = UUID()
+            attentionRequest = request
             async let wsReq = client.workspace()
             async let healthReq = client.health()
             async let gatesReq = client.gates(pendingOnly: false)
+            async let briefingReq = try? client.briefing()
             async let cfgReq = client.appSettings()
 
-            let (ws, health, allGates, cfg) = try await (wsReq, healthReq, gatesReq, cfgReq)
+            let (ws, health, allGates, latestBriefing, cfg) = try await (wsReq, healthReq, gatesReq, briefingReq, cfgReq)
             connected = true
             legacyCore = health.singleUseApproval != true || health.executionOptions != true
             latestSeq = max(latestSeq, health.latestSeq)
@@ -343,7 +412,10 @@ public final class AppStore {
             members = ws.members
             activity = ws.activity
             relays = ws.relays
-            gates = allGates
+            mergeGates(allGates)
+            if let latestBriefing, request == attentionRequest {
+                self.latestBriefing = latestBriefing
+            }
             appSettings = cfg
 
             if selectedProjectID == nil || !projects.contains(where: { $0.id == selectedProjectID }) {
@@ -378,8 +450,18 @@ public final class AppStore {
             roomLoadID = UUID()
             roomLoadError = nil
             clearPendingDelta()
+            roomGeneration = UUID()
+            historyLoad?.cancel()
+            historyLoad = nil
+            lastWindowAnchor = nil
+            snapshotSeq = 0
             roomLedger.reset()
             transcript = []
+            hasOlderMessages = false
+            oldestLoadedSeq = 0
+            totalTranscriptCount = 0
+            loadingOlderMessages = false
+            activeWork = nil
             artifacts = []
             roomFiles = []
             projectMemory = nil
@@ -412,25 +494,137 @@ public final class AppStore {
         let roomID = project.chatID
         do {
             async let topics = try? client.threads(roomID: roomID)
-            async let trReq = client.transcript(roomID: roomID)
+            async let pageReq = try? client.transcriptPage(roomID: roomID, limit: 120)
+            let topic = execution.topic
+            let workID = UUID()
+            workLoadID = workID
+            async let awReq = try? client.activeWork(roomID: roomID, topic: topic)
             async let artReq = client.artifacts(roomID: roomID)
             async let filesReq = client.roomFiles(roomID: roomID)
             async let memReq = try? client.projectMemory(projectID: project.id)
             async let rulesReq = try? client.projectRules(projectID: project.id)
 
-            let (tr, arts, files, mem, rules, sessions) = try await (trReq, artReq, filesReq, memReq, rulesReq, topics)
+            let (page, aw, arts, files, mem, rules, sessions) = try await (pageReq, awReq, artReq, filesReq, memReq, rulesReq, topics)
+            var snapshotEntries: [TranscriptEntry]
+            var pageHasMore: Bool
+            var pageOldest: Int64
+            let pageTotal: Int
+            if let page {
+                let window = try await page.backfilled(through: lastWindowAnchor) { cursor in
+                    guard roomLoadID == requestID else { throw CancellationError() }
+                    return try await client.transcriptPage(roomID: roomID, beforeSeq: cursor)
+                }
+                snapshotEntries = window.entries
+                pageHasMore = window.hasMore
+                pageOldest = window.oldestSeq
+                pageTotal = window.totalCount
+            } else {
+                let full = try await client.transcript(roomID: roomID)
+                snapshotEntries = full
+                pageHasMore = false
+                pageOldest = full.first?.firstSeq ?? 0
+                pageTotal = full.count
+            }
+
             guard selectedProjectID == project.id, roomLoadID == requestID else { return }
             flushPendingDelta()
             roomLoadError = mem == nil || rules == nil ? "无法加载记忆或群规，请检查项目目录" : nil
-            transcript = roomLedger.reconcile(current: transcript, snapshot: tr, requestedAt: requestedAt)
+
+            lastWindowAnchor = snapshotEntries.last?.id
+            snapshotSeq = max(snapshotSeq, snapshotEntries.map(\.seq).max() ?? 0)
+            // Preserve any older history pages the user has already explicitly loaded above the latest window
+            if oldestLoadedSeq > 0, pageOldest > oldestLoadedSeq, pageHasMore {
+                let windowIDs = Set(snapshotEntries.map(\.id))
+                let olderPrefix = transcript.filter { $0.firstSeq < pageOldest && !windowIDs.contains($0.id) }
+                let tailCurrent = transcript.filter { $0.firstSeq >= pageOldest || windowIDs.contains($0.id) }
+                let reconciledTail = roomLedger.reconcile(current: tailCurrent, snapshot: snapshotEntries, requestedAt: requestedAt)
+                transcript = olderPrefix + reconciledTail
+                totalTranscriptCount = max(pageTotal, transcript.count)
+            } else {
+                transcript = roomLedger.reconcile(current: transcript, snapshot: snapshotEntries, requestedAt: requestedAt)
+                hasOlderMessages = pageHasMore
+                oldestLoadedSeq = pageOldest
+                totalTranscriptCount = pageTotal
+            }
+            if let aw, workLoadID == workID, topic == execution.topic {
+                activeWork = aw
+            }
             threads = sessions ?? []
             artifacts = arts
             roomFiles = files
             projectMemory = mem
             projectRules = rules
+            if project.overview {
+                await refreshBriefing()
+            }
         } catch {
             guard selectedProjectID == project.id, roomLoadID == requestID else { return }
             roomLoadError = error.localizedDescription
+        }
+    }
+
+    public func loadOlderMessages() async {
+        guard let client,
+              let project = activeProject,
+              hasOlderMessages,
+              oldestLoadedSeq > 0,
+              !loadingOlderMessages else { return }
+        let roomID = project.chatID
+        let generation = roomGeneration
+        let cursor = oldestLoadedSeq
+        loadingOlderMessages = true
+        defer { if generation == roomGeneration { loadingOlderMessages = false } }
+        do {
+            let page = try await client.transcriptPage(roomID: roomID, limit: 120, beforeSeq: cursor)
+            guard generation == roomGeneration, cursor == oldestLoadedSeq, selectedProjectID == project.id else { return }
+            let existingIDs = Set(transcript.map(\.id))
+            let freshOlder = page.entries.filter { !existingIDs.contains($0.id) }
+            if !freshOlder.isEmpty {
+                transcript = freshOlder + transcript
+            }
+            hasOlderMessages = page.hasMore
+            if page.oldestSeq > 0 {
+                oldestLoadedSeq = min(oldestLoadedSeq, page.oldestSeq)
+            }
+            totalTranscriptCount = max(totalTranscriptCount, page.totalCount)
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func clearActiveWork() async {
+        guard let client, let roomID = activeRoomID else { return }
+        do {
+            let topic = execution.topic
+            try await client.clearActiveWork(roomID: roomID, topic: topic)
+            guard roomID == activeRoomID, topic == execution.topic else { return }
+            workLoadID = UUID()
+            activeWork = nil
+            showToast("已清除当前任务态")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func refreshBriefing() async {
+        guard let client else { return }
+        let request = UUID()
+        attentionRequest = request
+        async let snapshot = try? client.briefing()
+        async let all = try? client.gates(pendingOnly: false)
+        let (latest, items) = await (snapshot, all)
+        if let items { mergeGates(items) }
+        if let latest, request == attentionRequest { latestBriefing = latest }
+    }
+
+    private func refreshActiveWork() async {
+        guard let client, let room = activeRoomID else { return }
+        let topic = execution.topic
+        let id = UUID()
+        workLoadID = id
+        if let work = try? await client.activeWork(roomID: room, topic: topic),
+           workLoadID == id, room == activeRoomID, topic == execution.topic {
+            activeWork = work
         }
     }
 
@@ -518,8 +712,6 @@ public final class AppStore {
         findBarOpen = false
         highlightedBlockID = nil
         var original = draft
-        let clientMsgID = original.clientMessageID ?? UUID().uuidString
-        original.clientMessageID = clientMsgID
         sendingRooms.insert(roomID)
         defer { sendingRooms.remove(roomID) }
 
@@ -529,6 +721,7 @@ public final class AppStore {
         let targetID = members.first { $0.name == targetMember }?.id
         let selected = execution
         let options = steer ? ExecutionOptions() : selected.forMember(targetMember)
+        let clientMsgID = original.prepare(memberID: targetID, options: options, references: refs, steer: steer)
         let optimisticID = "optimistic-\(clientMsgID)"
         let optimisticEntry = TranscriptEntry(
             id: optimisticID,
@@ -559,35 +752,28 @@ public final class AppStore {
         sendScrollNonce &+= 1
 
         do {
-            var attachmentIDs: [String] = []
-            for file in original.files {
-                attachmentIDs.append(try await client.uploadAttachment(roomID: roomID, file: file))
+            for file in original.files.dropFirst(original.uploaded.count) {
+                original.uploaded.append(try await client.uploadAttachment(roomID: roomID, file: file))
             }
-            _ = try await client.sendChat(
+            let receipt = try await client.sendChat(
                 roomID: roomID,
                 text: trimmed,
                 clientMessageID: clientMsgID,
                 memberID: steer ? nil : targetID,
                 references: refs,
-                attachments: attachmentIDs,
+                attachments: original.uploaded,
                 quote: quote,
                 steer: steer,
                 options: options
             )
-            if !steer {
-                if activeRoomID == roomID && execution == selected { execution.finishSend() }
-                else if savedExecution[roomID] == selected { savedExecution[roomID]?.finishSend() }
-            }
-            if let proj = activeProject, proj.chatID == roomID {
-                await loadRoomDetails(project: proj)
-            }
+            guard receipt.isAccepted else { throw CoreClientError(message: "尚未确认发送结果") }
         } catch {
-            // Before rolling back on transient disconnect, check whether Core already accepted this client_message_id.
-            if let receipt = try? await client.clientReceipt(roomID: roomID, clientMessageID: clientMsgID),
-               receipt.accepted {
-                if let proj = activeProject, proj.chatID == roomID {
-                    await loadRoomDetails(project: proj)
-                }
+            // Only transport failures are ambiguous. A rejected intent must never be
+            // converted to success by a receipt for an earlier request.
+            if !(error is CoreClientError),
+               let receipt = try? await client.clientReceipt(roomID: roomID, clientMessageID: clientMsgID),
+               receipt.isAccepted {
+                await finishAcceptedSend(roomID, selected, steer: steer)
                 return
             }
             // Never write back into another room or overwrite text typed after Send.
@@ -599,7 +785,17 @@ public final class AppStore {
             }
             restoreFailedDraft(original, roomID: roomID)
             if activeRoomID == roomID { showToast(error.localizedDescription) }
+            return
         }
+        await finishAcceptedSend(roomID, selected, steer: steer)
+    }
+
+    func finishAcceptedSend(_ roomID: String, _ selected: ExecutionOptions, steer: Bool) async {
+        if !steer {
+            if activeRoomID == roomID && execution == selected { execution.finishSend() }
+            else if savedExecution[roomID] == selected { savedExecution[roomID]?.finishSend() }
+        }
+        if let proj = activeProject, proj.chatID == roomID { await loadRoomDetails(project: proj) }
     }
 
     func restoreFailedDraft(_ original: ChatDraft, roomID: String) {
@@ -770,7 +966,8 @@ public final class AppStore {
                     return
                 }
             }
-            _ = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment, answers: answers, form: form)
+            let resolved = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment, answers: answers, form: form)
+            mergeGates([resolved])
             showToast(status == .approved ? "已确认并继续" : "已取消")
             await refreshAll()
         } catch {
@@ -778,18 +975,50 @@ public final class AppStore {
         }
     }
 
+    private func loadSearchHistory(target: String? = nil) {
+        historyLoad?.cancel()
+        let generation = roomGeneration
+        historyLoad = Task {
+            while hasOlderMessages && generation == roomGeneration && !Task.isCancelled {
+                if loadingOlderMessages {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    continue
+                }
+                let cursor = oldestLoadedSeq
+                await loadOlderMessages()
+                guard generation == roomGeneration, !Task.isCancelled else { return }
+                if let target, transcript.contains(where: { $0.id == target }) {
+                    revealMessage(target)
+                    return
+                }
+                if cursor == oldestLoadedSeq { break }
+            }
+            if target != nil && !Task.isCancelled { showToast("未找到原消息，请重新搜索") }
+        }
+    }
+
     func revealMessage(_ id: String) {
         findBarOpen = false
-        let target = groupedBlocks.first { block in
-            if case .assistant(let assistant) = block { return assistant.entryIDs.contains(id) }
-            return block.id == id
+        let findTarget: () -> ChatBlock? = {
+            self.groupedBlocks.first { block in
+                if case .assistant(let assistant) = block { return assistant.entryIDs.contains(id) }
+                return block.id == id
+            }
         }
-        guard let target else {
-            showToast("未找到原消息，请重新搜索")
+        if let target = findTarget() {
+            highlightBlock(target.id)
             return
         }
+        if hasOlderMessages {
+            loadSearchHistory(target: id)
+            return
+        }
+        showToast("未找到原消息，请重新搜索")
+    }
+
+    private func highlightBlock(_ blockID: String) {
         highlightTask?.cancel()
-        highlightedBlockID = target.id
+        highlightedBlockID = blockID
         highlightTask = Task {
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
@@ -941,9 +1170,36 @@ public final class AppStore {
         }
     }
 
-    private func handleEvent(_ frame: EventFrame) {
+    func handleEvent(_ frame: EventFrame) {
         if frame.seq > latestSeq {
             latestSeq = frame.seq
+        }
+        if frame.roomID == activeRoomID, let room = activeRoomID {
+            let id = "ev-\(frame.seq)"
+            if frame.type == "user_message" || frame.type == "turn_page" {
+                flushPendingDelta()
+                struct Boundary: Decodable {
+                    let text, summary, action: String?
+                    let metadata: UserMessageMeta?
+                }
+                if let p = try? JSONDecoder().decode(Boundary.self, from: frame.payload),
+                   !transcript.contains(where: { $0.id == id }) {
+                    let page = frame.type == "turn_page"
+                    if let cid = p.metadata?.clientMessageID {
+                        transcript.removeAll { $0.id == "optimistic-\(cid)" }
+                    }
+                    let label = (p.summary ?? "").isEmpty ? "翻篇 · 保留原有记忆" : "翻篇 · 已存入记忆"
+                    roomLedger.markLiveWrite(id: id)
+                    transcript.append(TranscriptEntry(
+                        id: id, seq: frame.seq, roomID: room, author: page ? "系统" : "你",
+                        role: page ? "system" : "user", text: page ? label : (p.text ?? ""),
+                        entryKind: page ? "turn_page" : (p.action == "compact" ? "compact" : "message"),
+                        metadata: p.metadata
+                    ))
+                }
+            } else if frame.type == "worker_tool_activity" || frame.type == "worker_error" {
+                if transcript.contains(where: { $0.id == id }) { return }
+            }
         }
         switch frame.type {
         case "workspace_changed":
@@ -978,10 +1234,11 @@ public final class AppStore {
                         Task { await loadRoomDetails(project: proj) }
                     }
                 }
+                Task { await refreshBriefing() }
             }
 
         case "worker_message_delta":
-            guard frame.roomID == activeRoomID else { return }
+            guard frame.roomID == activeRoomID, frame.seq > snapshotSeq else { return }
             struct P: Decodable { let worker_id: String; let author: String; let chunk: String; let is_thought: Bool }
             guard let p = try? JSONDecoder().decode(P.self, from: frame.payload) else { return }
             enqueueMessageDelta(
@@ -1001,7 +1258,7 @@ public final class AppStore {
                 let author: String
                 let tool_call_id: String
                 let label: String
-                let detail: String
+                let detail: String?
                 let status: String
             }
             guard let p = try? JSONDecoder().decode(P.self, from: frame.payload) else { return }
@@ -1018,7 +1275,7 @@ public final class AppStore {
                 isTool: true,
                 toolCallID: p.tool_call_id,
                 toolStatus: p.status,
-                toolDetail: p.detail.isEmpty ? nil : p.detail,
+                toolDetail: p.detail,
                 entryKind: "tool"
             ))
 
@@ -1044,20 +1301,28 @@ public final class AppStore {
                 showToast(p.message)
             }
 
+        case "active_work_updated":
+            if frame.roomID == activeRoomID { Task { await refreshActiveWork() } }
+        case "task_completed":
+            Task { await refreshBriefing() }
+
         case "user_message", "turn_page", "artifact_updated", "gate_created", "gate_resolved", "worker_turn_completed":
-            if frame.type == "worker_turn_completed" {
+            if frame.type == "worker_turn_completed", frame.roomID == activeRoomID {
                 flushPendingDelta()
+                struct TurnEnd: Decodable { let worker_id: String }
+                if let end = try? JSONDecoder().decode(TurnEnd.self, from: frame.payload) {
+                    roomLedger.closeTurn(workerID: end.worker_id, seq: frame.seq)
+                }
             }
             Task {
                 if let proj = activeProject, frame.roomID == proj.chatID {
                     await loadRoomDetails(project: proj)
                 }
                 if frame.type == "gate_created" || frame.type == "gate_resolved" {
-                    if let all = try? await client?.gates(pendingOnly: false) {
-                        gates = all
-                    }
+                    await refreshBriefing()
                 }
                 if frame.type == "worker_turn_completed" {
+                    await refreshBriefing()
                     await refreshQuota(force: false)
                 }
             }
@@ -1078,10 +1343,11 @@ public final class AppStore {
 
         if let cur = pendingDelta,
            cur.roomID == roomID, cur.workerID == workerID, cur.isThought == isThought {
-            pendingDelta = (roomID, workerID, author, isThought, seq, cur.text + chunk)
+            guard seq > cur.seq else { return }
+            pendingDelta = (roomID, workerID, author, isThought, cur.first, seq, cur.text + chunk)
         } else {
             flushPendingDelta()
-            pendingDelta = (roomID, workerID, author, isThought, seq, chunk)
+            pendingDelta = (roomID, workerID, author, isThought, seq, seq, chunk)
         }
 
         if isFirstTokenForTurn {
@@ -1105,29 +1371,11 @@ public final class AppStore {
         pendingDelta = nil
         guard delta.roomID == activeRoomID else { return }
 
-        if let last = transcript.last,
-           last.workerID == delta.workerID,
-           last.role == "assistant",
-           last.isThought == delta.isThought,
-           !last.isTool,
-           !last.isError {
-            roomLedger.markLiveWrite(id: last.id)
-            transcript[transcript.count - 1].text += delta.text
-        } else {
-            let entryID = "ev-\(delta.seq)"
-            roomLedger.markLiveWrite(id: entryID)
-            transcript.append(TranscriptEntry(
-                id: entryID,
-                seq: delta.seq,
-                roomID: delta.roomID,
-                workerID: delta.workerID,
-                author: delta.author,
-                role: "assistant",
-                text: delta.text,
-                isThought: delta.isThought,
-                entryKind: "message"
-            ))
-        }
+        let entry = TranscriptEntry(
+            id: "ev-\(delta.first)", seq: delta.seq, roomID: delta.roomID, workerID: delta.workerID,
+            author: delta.author, role: "assistant", text: delta.text, isThought: delta.isThought, entryKind: "message"
+        )
+        roomLedger.append(entry, to: &transcript)
     }
 
     private func clearPendingDelta() {

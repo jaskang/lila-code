@@ -74,9 +74,9 @@ func tokenEstimate(text string) int {
 	return (weight + 2) / 3
 }
 
-func (s *CoreService) turnText(proj protocol.Project, req protocol.SendChatRequest, b bookmark) (string, error) {
+func (s *CoreService) turnText(proj protocol.Project, req protocol.SendChatRequest, b bookmark, targetMember string) (string, error) {
 	current := formatTurnInput(req.Text, req.References, req.Quote)
-	entries, err := s.store.ListTranscript(proj.ChatID)
+	entries, err := s.store.ListTranscriptSince(proj.ChatID, b.Cursor, 240, req.TopicID)
 	if err != nil {
 		return "", err
 	}
@@ -85,6 +85,20 @@ func (s *CoreService) turnText(proj protocol.Project, req protocol.SendChatReque
 		budget = min(budget, int(max(0, b.Window-b.Used-4096)))
 	}
 	budget = max(0, budget-tokenEstimate(current))
+
+	// Inject Active Work (3rd memory layer) across turn_page/compaction, explicit "继续", or member handoff
+	activeWorkPrefix := ""
+	if aw, err := s.store.GetActiveWork(proj.ChatID, req.TopicID); err == nil && aw != nil && strings.TrimSpace(aw.OriginalRequest) != "" {
+		shouldInject := aw.TaskID != "" && (isContinuationPrompt(req.Text) || isHandoff(req.Text))
+		if shouldInject {
+			formatted := formatActiveWorkPrompt(aw)
+			if formatted != "" && tokenEstimate(formatted) <= budget {
+				activeWorkPrefix = formatted + "\n"
+				budget -= tokenEstimate(formatted)
+			}
+		}
+	}
+
 	var lines []string
 	for _, name := range req.References {
 		if !strings.HasSuffix(name, ".md") {
@@ -120,8 +134,11 @@ func (s *CoreService) turnText(proj protocol.Project, req protocol.SendChatReque
 		budget -= tokenEstimate(line)
 	}
 	if len(lines) == 0 {
+		if activeWorkPrefix != "" {
+			return activeWorkPrefix + current, nil
+		}
 		return current, nil
 	}
 	slices.Reverse(lines)
-	return "新增群聊记录（仅供参考）\n" + strings.Join(lines, "\n") + "\n\n当前用户消息\n" + current, nil
+	return activeWorkPrefix + "新增群聊记录（仅供参考）\n" + strings.Join(lines, "\n") + "\n\n当前用户消息\n" + current, nil
 }

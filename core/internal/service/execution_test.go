@@ -69,7 +69,18 @@ func TestExecutionPeer(t *testing.T) {
 			if strings.Contains(scanner.Text(), "完成实现与验证") {
 				outcome = "FAIL"
 			}
-			notify("item/completed", map[string]any{"item": map[string]any{"id": "test", "type": "commandExecution", "command": "go test", "exitCode": 0}})
+			if !strings.Contains(scanner.Text(), "FILE_ONLY") {
+				notify("item/completed", map[string]any{"item": map[string]any{"id": "test", "type": "commandExecution", "command": "go test", "exitCode": 0}})
+			}
+			if strings.Contains(scanner.Text(), "NO_EXIT") {
+				notify("item/completed", map[string]any{"item": map[string]any{"id": "no-exit", "type": "commandExecution", "command": "go test"}})
+			}
+			if strings.Contains(scanner.Text(), "FAIL_LAST") {
+				notify("item/completed", map[string]any{"item": map[string]any{"id": "last", "type": "commandExecution", "command": "swift test", "exitCode": 1}})
+			}
+			if strings.Contains(scanner.Text(), "FILE_ONLY") || strings.Contains(scanner.Text(), "EDIT_LAST") {
+				notify("item/completed", map[string]any{"item": map[string]any{"id": "edit", "type": "fileChange", "changes": []any{map[string]string{"path": "x.go", "diff": "+private_content"}}}})
+			}
 			notify("item/agentMessage/delta", map[string]string{"delta": "answer\n" + outcome})
 			notify("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]int{"totalTokens": 456}, "modelContextWindow": 32000}})
 			notify("turn/completed", map[string]any{"turn": map[string]string{"status": "completed"}})
@@ -196,6 +207,9 @@ func TestTeamRepairsOnceAndResearchIsReadOnly(t *testing.T) {
 	s, p := workspace(t)
 	log := peer(t, s)
 	awaitTurn(t, s, p, protocol.SendChatRequest{Text: "implement", Workflow: "team"})
+	if b, err := s.WorkspaceBriefing(); err != nil || len(b.Completed) != 1 || b.Completed[0].Status != "completed" {
+		t.Fatal("repaired task should have a single completion", b, err)
+	}
 	if threads, _ := s.Threads(p.ChatID); len(threads) != 0 {
 		t.Fatalf("team leaked a thread: %+v", threads)
 	}
@@ -235,13 +249,76 @@ func TestContextBudgetAndTopicBoundaries(t *testing.T) {
 	emit("", plan)
 	seq := emit("", "now")
 	req := protocol.SendChatRequest{Sequence: seq, Text: "now"}
-	text, err := s.turnText(p, req, bookmark{Cursor: old})
+	text, err := s.turnText(p, req, bookmark{Cursor: old}, "")
 	if err != nil || !strings.Contains(text, plan) || strings.Contains(text, "old") || strings.Contains(text, "unrelated") || strings.Count(text, "now") != 1 {
 		t.Fatalf("bad history %v len=%d", err, len(text))
 	}
-	text, err = s.turnText(p, req, bookmark{Window: 4600})
+	text, err = s.turnText(p, req, bookmark{Window: 4600}, "")
 	if err != nil || !strings.Contains(text, "lila_message_read") || len([]rune(text)) > 500 {
 		t.Fatalf("bad budget %v %d", err, len(text))
+	}
+}
+
+func TestActiveWorkSurvivesTurnPageAndTracksVerifiableReceipts(t *testing.T) {
+	s, p := workspace(t)
+	_ = peer(t, s)
+
+	// 1. Complete a real task with verification command (`go test`)
+	awaitTurn(t, s, p, protocol.SendChatRequest{Text: "@Codex 修复订单分页排序边界条件"})
+	aw, err := s.GetActiveWork(p.ChatID)
+	if err != nil || aw == nil {
+		t.Fatalf("expected active work, got %+v err=%v", aw, err)
+	}
+	if !strings.Contains(aw.OriginalRequest, "修复订单分页排序边界条件") {
+		t.Fatalf("unexpected OriginalRequest: %q", aw.OriginalRequest)
+	}
+	foundTestReceipt := false
+	for _, r := range aw.Receipts {
+		if r.Kind == "test" && r.Status == protocol.ReceiptVerified {
+			foundTestReceipt = true
+		}
+	}
+	if !foundTestReceipt {
+		t.Fatalf("expected verified test receipt, got %+v", aw.Receipts)
+	}
+
+	// 2. Turn page (clears native sessions/threads) and say "继续" -> ActiveWork MUST survive and be injected!
+	if err := s.TurnPage(p.ChatID, protocol.TurnPageRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	s.recordActiveWorkUserMessage(p.ChatID, "继续", nil)
+	prompt, err := s.turnText(p, protocol.SendChatRequest{Text: "继续"}, bookmark{}, "Codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Active Work") || !strings.Contains(prompt, "修复订单分页排序边界条件") {
+		t.Fatalf("expected Active Work injected on continue after turn_page, got:\n%s", prompt)
+	}
+
+	// 3. Passive command (`git status`) must NOT satisfy verification -> appends ReceiptUnknown (?)
+	if IsVerificationCommand("git status") {
+		t.Fatal("git status must not be classified as a verification command")
+	}
+	if !IsVerificationCommand("swift test --filter LilaCodeTests") {
+		t.Fatal("swift test should be classified as a verification command")
+	}
+	s.recordActiveWorkUserMessage(p.ChatID, "修改文档格式", nil)
+	passiveReceipt := ClassifyCommandReceipt("git status", true)
+	if err := s.finishWork(p.ChatID, "", taskResult{member: "Codex", output: "已更新 README.md", receipts: []protocol.DeliveryReceipt{passiveReceipt}, files: []string{"README.md"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	aw2, err := s.GetActiveWork(p.ChatID)
+	if err != nil || aw2 == nil {
+		t.Fatalf("GetActiveWork failed: %v", err)
+	}
+	foundUnknown := false
+	for _, r := range aw2.Receipts {
+		if r.Kind == "verification" && r.Status == protocol.ReceiptUnknown {
+			foundUnknown = true
+		}
+	}
+	if !foundUnknown {
+		t.Fatalf("expected explicit unknown verification receipt when only git status ran, got %+v", aw2.Receipts)
 	}
 }
 func TestWorktreeIsIsolated(t *testing.T) {

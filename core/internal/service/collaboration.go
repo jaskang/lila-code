@@ -17,7 +17,7 @@ import (
 )
 
 // A stage runs in a dedicated session. No shared native history, mutable role or access escalation.
-func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, members []protocol.Member, req protocol.SendChatRequest, cfg protocol.MemberModel) error {
+func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, members []protocol.Member, req protocol.SendChatRequest, cfg protocol.MemberModel, res *taskResult) error {
 	// Complete legacy thread migration before creating temporary team sessions.
 	if _, err := s.threads(p.ChatID); err != nil {
 		return err
@@ -29,10 +29,12 @@ func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, membe
 	if err != nil {
 		return err
 	}
-	base, err := s.turnText(p, req, bookmark{})
+	base, err := s.turnText(p, req, bookmark{}, "")
 	if err != nil {
 		return err
 	}
+	res.member = lead.Name
+	var collabMu sync.Mutex
 	stage := func(m protocol.Member, config protocol.MemberModel, label, instruction string, write, parallel bool) (string, error) {
 		if !write {
 			m.MaxAccess = protocol.AccessReadOnly
@@ -48,6 +50,16 @@ func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, membe
 		}
 		_, _ = s.emit(p.ChatID, "worker_tool_activity", map[string]string{"worker_id": w.id, "author": m.Name, "tool_call_id": w.id, "label": label, "detail": string(config.Runtime) + " · " + w.effective.Model, "status": "done"})
 		out, err := s.execute(ctx, p.ChatID, w, runtime.Input{Text: base + "\n\n本阶段任务\n" + instruction, Images: req.Images}, false)
+		receipts, files, cmds, verifiedOK := w.snapshotEvidence()
+		collabMu.Lock()
+		if write {
+			res.verified = verifiedOK
+		}
+		res.receipts = append(res.receipts, receipts...)
+		for _, f := range files {
+			res.files = appendUniqueBounded(res.files, f, 20)
+		}
+		collabMu.Unlock()
 		if err != nil {
 			return out, fmt.Errorf("%s · %w", label, err)
 		}
@@ -55,16 +67,17 @@ func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, membe
 			return "", fmt.Errorf("%s 未返回交接内容", label)
 		}
 		if write {
-			if len(w.commands) == 0 || !w.lastCommandOK {
-				out += "\nCore 未收到成功的最终验证命令，请重新验证。\nFAIL"
+			if len(cmds) == 0 || !verifiedOK {
+				out += "\nCore 未收到成功的验证命令（测试或构建），请重新验证。\nFAIL"
 			}
-			evidence := w.commands[max(0, len(w.commands)-12):]
+			evidence := cmds[max(0, len(cmds)-12):]
 			out = "Core 命令记录（最近 12 条）\n" + strings.Join(evidence, "\n") + "\n" + out
 		}
 		return out, nil
 	}
 	summarize := func(report string) error {
-		_, err := stage(lead, ac, "汇总", "只读。根据以下报告汇总成果、验证证据、失败项和剩余风险，不得将缺少证据的任务标为已完成。\n"+report, false, false)
+		out, err := stage(lead, ac, "汇总", "只读。根据以下报告汇总成果、验证证据、失败项和剩余风险，不得将缺少证据的任务标为已完成。\n"+report, false, false)
+		res.output = out
 		return err
 	}
 	if req.Workflow == "research" {
@@ -104,6 +117,20 @@ func (s *CoreService) collaborate(ctx context.Context, p protocol.Project, membe
 			return err
 		}
 		report += "\nAntigravity · " + review
+		reviewStatus := protocol.ReceiptFailed
+		reviewLabel := "Antigravity 交叉审查未通过"
+		if passed(review) {
+			reviewStatus = protocol.ReceiptVerified
+			reviewLabel = "Antigravity 交叉审查通过"
+		}
+		collabMu.Lock()
+		res.receipts = append(res.receipts, protocol.DeliveryReceipt{
+			Status:     reviewStatus,
+			Kind:       "review",
+			Label:      reviewLabel,
+			RecordedAt: time.Now().UTC(),
+		})
+		collabMu.Unlock()
 		if passed(implementation) && passed(review) {
 			return summarize(report)
 		}

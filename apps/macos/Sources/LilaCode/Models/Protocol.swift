@@ -39,15 +39,26 @@ public struct HealthResponse: Codable, Sendable {
     public let version: String
     public let latestSeq: Int64
     public let activeWorkers: Int
+    public var activeTasks: Int? = nil
     public let singleUseApproval: Bool?
     public var executionOptions: Bool? = nil
+    public var idempotentSend: Bool? = nil
+    public var briefing: Bool? = nil
+    public var activeWork: Bool? = nil
+    public var pagedTranscript: Bool? = nil
+    public var startedAtUnix: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
-        case status, version
+        case status, version, briefing
         case latestSeq = "latest_seq"
         case activeWorkers = "active_workers"
+        case activeTasks = "active_tasks"
         case executionOptions = "execution_options"
         case singleUseApproval = "single_use_approval"
+        case idempotentSend = "idempotent_send"
+        case activeWork = "active_work"
+        case pagedTranscript = "paged_transcript"
+        case startedAtUnix = "started_at_unix"
     }
 }
 
@@ -151,12 +162,14 @@ public struct UserMessageMeta: Codable, Sendable, Equatable {
 
 public struct ClientMessageReceipt: Codable, Sendable, Equatable {
     public let ok: Bool
-    public let accepted: Bool
+    public let accepted: Bool?
     public let duplicate: Bool?
     public let roomID: String?
     public let clientMessageID: String?
     public let eventID: String?
     public let seq: Int64?
+
+    public var isAccepted: Bool { ok && accepted == true }
 
     enum CodingKeys: String, CodingKey {
         case ok, accepted, duplicate, seq
@@ -168,7 +181,12 @@ public struct ClientMessageReceipt: Codable, Sendable, Equatable {
 
 public struct TranscriptEntry: Codable, Sendable, Identifiable, Equatable {
     public let id: String
-    public let seq: Int64
+    public var seq: Int64
+    // The event ID is stable across appends. seq is the most recent applied event.
+    public var firstSeq: Int64 {
+        if id.hasPrefix("ev-"), let value = Int64(id.dropFirst(3)) { return value }
+        return seq
+    }
     public let roomID: String
     public let workerID: String?
     public let author: String
@@ -327,6 +345,181 @@ public struct WorkspaceSnapshot: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case projects, members, activity, relays
         case pendingGates = "pending_gates"
+    }
+}
+
+public struct BriefingAttentionItem: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { gate.id }
+    public let gate: HumanGate
+    public let projectID: String
+    public let projectName: String
+    public let memberName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case gate
+        case projectID = "project_id"
+        case projectName = "project_name"
+        case memberName = "member_name"
+    }
+}
+
+public struct BriefingWorkingItem: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { roomID }
+    public let projectID: String
+    public let projectName: String
+    public let roomID: String
+    public let progress: RelayProgress
+
+    enum CodingKeys: String, CodingKey {
+        case progress
+        case projectID = "project_id"
+        case projectName = "project_name"
+        case roomID = "room_id"
+    }
+}
+
+public struct BriefingCompletedItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let projectID: String
+    public let projectName: String
+    public let roomID: String
+    public let memberName: String
+    public let summary: String
+    public let status: String?
+    public let completedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, summary, status
+        case projectID = "project_id"
+        case projectName = "project_name"
+        case roomID = "room_id"
+        case memberName = "member_name"
+        case completedAt = "completed_at"
+    }
+}
+
+public struct WorkspaceBriefing: Codable, Sendable, Equatable {
+    public let needsYou: [BriefingAttentionItem]
+    public let working: [BriefingWorkingItem]
+    public let completed: [BriefingCompletedItem]
+    public let updatedAt: String?
+
+    public static let empty = WorkspaceBriefing(needsYou: [], working: [], completed: [], updatedAt: nil)
+
+    enum CodingKeys: String, CodingKey {
+        case working, completed
+        case needsYou = "needs_you"
+        case updatedAt = "updated_at"
+    }
+}
+
+public enum ReceiptStatus: String, Codable, Sendable, Equatable {
+    case verified
+    case failed
+    case unknown
+}
+
+public struct DeliveryReceipt: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { "\(kind):\(label):\(status.rawValue)" }
+    public let status: ReceiptStatus
+    public let kind: String
+    public let label: String
+    public let detail: String?
+    public let recordedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, kind, label, detail
+        case recordedAt = "recorded_at"
+    }
+}
+
+public struct ActiveWorkState: Codable, Sendable, Equatable {
+    public let roomID: String
+    public let originalRequest: String
+    public let status: String
+    public let done: [String]?
+    public let inProgress: String?
+    public let notDone: [String]?
+    public let waitingOn: String?
+    public let nextAction: String?
+    public let hardFacts: [String]?
+    public let receipts: [DeliveryReceipt]?
+    public let lastMember: String?
+    public let updatedAt: String?
+
+    public var hasContent: Bool {
+        !originalRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !(receipts ?? []).isEmpty
+            || !(done ?? []).isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case status, done, receipts
+        case roomID = "room_id"
+        case originalRequest = "original_request"
+        case inProgress = "in_progress"
+        case notDone = "not_done"
+        case waitingOn = "waiting_on"
+        case nextAction = "next_action"
+        case hardFacts = "hard_facts"
+        case lastMember = "last_member"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct TranscriptPage: Codable, Sendable, Equatable {
+    public let entries: [TranscriptEntry]
+    public let hasMore: Bool
+    public let oldestSeq: Int64
+    public let totalCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case entries
+        case hasMore = "has_more"
+        case oldestSeq = "oldest_seq"
+        case totalCount = "total_count"
+    }
+}
+
+/// Orders sidebar projects by attention tier (Needs You -> Working -> Settled)
+/// while pinning the currently viewed project at its previous visual slot so rows
+/// never jump out from under the user's cursor while reading (Alma anti-jump pattern).
+public enum AttentionProjectOrderer {
+    public static func ordered(
+        projects: [Project],
+        pendingRoomIDs: Set<String>,
+        runningRoomIDs: Set<String>,
+        selectedProjectID: String?,
+        previousOrder: [String]
+    ) -> [Project] {
+        guard projects.count > 1 else { return projects }
+
+        func tier(for project: Project) -> Int {
+            if pendingRoomIDs.contains(project.chatID) { return 0 }
+            if runningRoomIDs.contains(project.chatID) { return 1 }
+            return 2
+        }
+
+        let baseRank = Dictionary(uniqueKeysWithValues: projects.enumerated().map { ($0.element.id, $0.offset) })
+        let sortByAttention: ([Project]) -> [Project] = { list in
+            list.sorted { lhs, rhs in
+                let lt = tier(for: lhs)
+                let rt = tier(for: rhs)
+                if lt != rt { return lt < rt }
+                return (baseRank[lhs.id] ?? 0) < (baseRank[rhs.id] ?? 0)
+            }
+        }
+
+        if let selectedID = selectedProjectID,
+           let pinnedIndex = previousOrder.firstIndex(of: selectedID),
+           let selectedProject = projects.first(where: { $0.id == selectedID }) {
+            var others = sortByAttention(projects.filter { $0.id != selectedID })
+            let clamped = min(max(0, pinnedIndex), others.count)
+            others.insert(selectedProject, at: clamped)
+            return others
+        }
+
+        return sortByAttention(projects)
     }
 }
 
@@ -514,6 +707,7 @@ public struct AssistantBlock: Sendable, Identifiable, Equatable {
     public var markdown: String
     public var hasError: Bool
     public var entryIDs: [String] = []
+    public var configuration: String?
 }
 
 public enum ConversationGrouper {
@@ -534,7 +728,6 @@ public enum ConversationGrouper {
 
         for e in entries {
             if e.isThought { continue }
-
             if e.entryKind == "turn_page" {
                 flush()
                 let label = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -561,6 +754,10 @@ public enum ConversationGrouper {
             }
 
             current?.entryIDs.append(e.id)
+            if e.isTool, e.text == "执行配置", e.toolCallID?.hasPrefix("run-") == true {
+                current?.configuration = e.toolDetail
+                continue
+            }
             if e.isTool {
                 let key = (e.toolCallID?.isEmpty == false ? e.toolCallID! : e.text)
                 let status: ToolStep.StepStatus = switch (e.toolStatus ?? "").lowercased() {

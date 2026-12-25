@@ -74,6 +74,7 @@ public enum Radix {
     public static let jade11 = HexPair(light: 0x208368, dark: 0x1FD8A4)
 
     public static let amber3  = HexPair(light: 0xFFF7C2, dark: 0x302008)
+    public static let amber7  = HexPair(light: 0xF3D673, dark: 0x694D1E)
     public static let amber9  = HexPair(light: 0xFFC53D, dark: 0xFFC53D)
     public static let amber11 = HexPair(light: 0xAB6400, dark: 0xFFCA16)
 

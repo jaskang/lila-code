@@ -27,60 +27,32 @@ public struct NativeMarkdownView: View {
         self.onQuoteSelection = onQuoteSelection
     }
 
+    private func paragraph(_ text: String) -> some View {
+        NativeProseTextView(markdown: text, fontSize: fontSize,
+                            onOpenLink: onOpenLink, onQuoteSelection: onQuoteSelection)
+    }
+
+    @ViewBuilder private func prose(_ text: String, streaming: Bool) -> some View {
+        if streaming, let split = MarkdownBlockParser.splitStreamingProse(text) {
+            VStack(alignment: .leading, spacing: 8) {
+                paragraph(split.frozenPrefix)
+                paragraph(split.activeTail)
+            }
+        } else {
+            paragraph(text)
+        }
+    }
+
     public var body: some View {
         let blocks = MarkdownBlockParser.parse(markdown)
         if blocks.count == 1, case .prose(let text) = blocks[0] {
-            if isStreaming, let split = MarkdownBlockParser.splitStreamingProse(text) {
-                VStack(alignment: .leading, spacing: 8) {
-                    NativeProseTextView(
-                        markdown: split.frozenPrefix,
-                        fontSize: fontSize,
-                        onOpenLink: onOpenLink,
-                        onQuoteSelection: onQuoteSelection
-                    )
-                    NativeProseTextView(
-                        markdown: split.activeTail,
-                        fontSize: fontSize,
-                        onOpenLink: onOpenLink,
-                        onQuoteSelection: onQuoteSelection
-                    )
-                }
-            } else {
-                NativeProseTextView(
-                    markdown: text,
-                    fontSize: fontSize,
-                    onOpenLink: onOpenLink,
-                    onQuoteSelection: onQuoteSelection
-                )
-            }
+            prose(text, streaming: isStreaming)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                     switch block {
                     case .prose(let text):
-                        if isStreaming, idx == blocks.count - 1, let split = MarkdownBlockParser.splitStreamingProse(text) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                NativeProseTextView(
-                                    markdown: split.frozenPrefix,
-                                    fontSize: fontSize,
-                                    onOpenLink: onOpenLink,
-                                    onQuoteSelection: onQuoteSelection
-                                )
-                                NativeProseTextView(
-                                    markdown: split.activeTail,
-                                    fontSize: fontSize,
-                                    onOpenLink: onOpenLink,
-                                    onQuoteSelection: onQuoteSelection
-                                )
-                            }
-                        } else {
-                            NativeProseTextView(
-                                markdown: text,
-                                fontSize: fontSize,
-                                onOpenLink: onOpenLink,
-                                onQuoteSelection: onQuoteSelection
-                            )
-                        }
+                        prose(text, streaming: isStreaming && idx == blocks.count - 1)
                     case .divider:
                         Rectangle()
                             .fill(Radix.borderSubtle.color)

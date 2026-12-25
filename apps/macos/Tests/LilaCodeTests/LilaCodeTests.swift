@@ -257,7 +257,7 @@ struct LilaCodeTests {
     }
 
     @Test("Shared message-stream.json contract matches Swift ConversationGrouper expectations")
-    func sharedMessageStreamFixture() throws {
+    @MainActor func sharedMessageStreamFixture() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -268,6 +268,7 @@ struct LilaCodeTests {
         let data = try Data(contentsOf: fixtureURL)
 
         struct RawTranscript: Decodable {
+            let first, seq: Int64
             let role: String
             let author: String
             let text: String?
@@ -290,23 +291,33 @@ struct LilaCodeTests {
         }
 
         let doc = try JSONDecoder().decode(FixtureDoc.self, from: data)
-        let entries = doc.expected_transcript.enumerated().map { idx, item in
-            TranscriptEntry(
-                id: "ev-\(idx + 1)",
-                seq: Int64(idx + 1),
-                roomID: "r1",
-                workerID: item.role == "user" || item.role == "system" ? nil : "w1",
-                author: item.author,
-                role: item.role,
-                text: item.text ?? "翻篇",
-                isTool: item.is_tool ?? false,
-                toolCallID: item.tool_call_id,
-                toolStatus: item.tool_status,
-                entryKind: item.entry_kind
-            )
+        let raw = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let events = try #require(raw["events"] as? [[String: Any]])
+        let store = AppStore()
+        store.projects = [fixtureProject]
+        store.selectedProjectID = fixtureProject.id
+        for (i, event) in events.enumerated() {
+            var frame = event
+            frame["seq"] = i + 1
+            frame["room_id"] = fixtureProject.chatID
+            let bytes = try JSONSerialization.data(withJSONObject: frame)
+            store.handleEvent(try JSONDecoder().decode(EventFrame.self, from: bytes))
+        }
+        let entries = store.transcript
+        try #require(entries.count == doc.expected_transcript.count)
+        for (entry, expected) in zip(entries, doc.expected_transcript) {
+            #expect(entry.id == "ev-\(expected.first)")
+            #expect(entry.seq == expected.seq)
+            #expect(entry.role == expected.role)
+            #expect(entry.author == expected.author)
+            if let text = expected.text { #expect(entry.text == text) }
+            #expect(entry.isTool == (expected.is_tool ?? false))
+            #expect(entry.toolCallID == expected.tool_call_id)
+            #expect(entry.toolStatus == expected.tool_status)
+            if let kind = expected.entry_kind { #expect(entry.entryKind == kind) }
         }
         let blocks = ConversationGrouper.group(entries)
-        #expect(blocks.count == doc.expected_grouped_blocks.count)
+        try #require(blocks.count == doc.expected_grouped_blocks.count)
 
         for (idx, want) in doc.expected_grouped_blocks.enumerated() {
             switch (want.kind, blocks[idx]) {
@@ -327,5 +338,164 @@ struct LilaCodeTests {
                 Issue.record("Unexpected block mismatch at index \(idx): want \(want.kind)")
             }
         }
+    }
+
+    @Test("WorkspaceBriefing decodes exact Go Core /v1/briefing JSON schema")
+    func workspaceBriefingDecoding() throws {
+        let json = """
+        {
+          "needs_you": [
+            {
+              "gate": {
+                "id": "gate-1",
+                "room_id": "room-alpha",
+                "worker_id": "w-codex",
+                "kind": "permission_approval",
+                "title": "Run database migration",
+                "summary": "Execute migrate up on local SQLite",
+                "artifact_refs": ["migration-plan.md"],
+                "options": ["Approve", "Reject"],
+                "status": "pending",
+                "version": 1
+              },
+              "project_id": "proj-alpha",
+              "project_name": "Alpha",
+              "member_name": "Codex"
+            }
+          ],
+          "working": [
+            {
+              "project_id": "proj-beta",
+              "project_name": "Beta",
+              "room_id": "room-beta",
+              "progress": {
+                "member_name": "Antigravity",
+                "worker_id": "w-agy",
+                "stage": "审查代码",
+                "model": "gemini-3.1-pro"
+              }
+            }
+          ],
+          "completed": [
+            {
+              "id": "ev-99",
+              "project_id": "proj-gamma",
+              "project_name": "Gamma",
+              "room_id": "room-gamma",
+              "member_name": "Codex",
+              "summary": "18 项测试全部通过",
+              "completed_at": "2026-12-25T07:30:00Z"
+            }
+          ],
+          "updated_at": "2026-12-25T07:31:00Z"
+        }
+        """
+        let briefing = try JSONDecoder().decode(WorkspaceBriefing.self, from: Data(json.utf8))
+        #expect(briefing.needsYou.count == 1)
+        #expect(briefing.needsYou[0].projectName == "Alpha")
+        #expect(briefing.needsYou[0].memberName == "Codex")
+        #expect(briefing.needsYou[0].gate.title == "Run database migration")
+        #expect(briefing.working.count == 1)
+        #expect(briefing.working[0].progress.memberName == "Antigravity")
+        #expect(briefing.working[0].progress.stage == "审查代码")
+        #expect(briefing.completed.count == 1)
+        #expect(briefing.completed[0].summary == "18 项测试全部通过")
+    }
+
+    @Test("AttentionProjectOrderer ranks Needs You -> Working -> Settled while pinning selected project")
+    func attentionProjectOrderingPinsSelectedRow() {
+        func makeProject(_ id: String, chatID: String) -> Project {
+            Project(
+                id: id,
+                name: id,
+                rootPath: "/tmp/\(id)",
+                chatID: chatID,
+                overview: false,
+                managed: false,
+                isGitRepo: true,
+                branch: "main",
+                asanaProject: nil,
+                preferredIDE: nil
+            )
+        }
+
+        let alpha = makeProject("alpha", chatID: "room-a")
+        let beta = makeProject("beta", chatID: "room-b")
+        let gamma = makeProject("gamma", chatID: "room-c")
+        let projects = [alpha, beta, gamma]
+
+        // Initial order: gamma needs you, beta is working, alpha is settled -> [gamma, beta, alpha]
+        let initial = AttentionProjectOrderer.ordered(
+            projects: projects,
+            pendingRoomIDs: ["room-c"],
+            runningRoomIDs: ["room-b"],
+            selectedProjectID: nil,
+            previousOrder: []
+        )
+        #expect(initial.map(\.id) == ["gamma", "beta", "alpha"])
+
+        // User selects gamma (slot 0) and resolves its gate while beta is still working.
+        // Because gamma is currently selected at slot 0, it MUST stay pinned at slot 0 instead of jumping away!
+        let pinnedWhileReading = AttentionProjectOrderer.ordered(
+            projects: projects,
+            pendingRoomIDs: [],
+            runningRoomIDs: ["room-b"],
+            selectedProjectID: "gamma",
+            previousOrder: initial.map(\.id)
+        )
+        #expect(pinnedWhileReading.map(\.id) == ["gamma", "beta", "alpha"])
+
+        // Once user clicks away to alpha (slot 2), alpha stays pinned at slot 2 while gamma settles behind working beta -> [beta, gamma, alpha]
+        let afterSwitch = AttentionProjectOrderer.ordered(
+            projects: projects,
+            pendingRoomIDs: [],
+            runningRoomIDs: ["room-b"],
+            selectedProjectID: "alpha",
+            previousOrder: pinnedWhileReading.map(\.id)
+        )
+        #expect(afterSwitch.map(\.id) == ["beta", "gamma", "alpha"])
+    }
+
+    @Test("ActiveWorkState and TranscriptPage decode exact Go Core JSON schemas")
+    func activeWorkAndTranscriptPageDecoding() throws {
+        let awJSON = """
+        {
+          "room_id": "room-1",
+          "original_request": "修复登录态刷新并补充单元测试",
+          "status": "completed",
+          "done": ["Codex · 已修复 token 并发刷新竞争"],
+          "waiting_on": "",
+          "next_action": "",
+          "hard_facts": ["core/auth.go"],
+          "receipts": [
+            {"status": "verified", "kind": "test", "label": "go test ./..."},
+            {"status": "unknown", "kind": "verification", "label": "尚未验证真机交互"}
+          ],
+          "last_member": "Codex",
+          "updated_at": "2026-12-25T08:00:00Z"
+        }
+        """
+        let aw = try JSONDecoder().decode(ActiveWorkState.self, from: Data(awJSON.utf8))
+        #expect(aw.hasContent)
+        #expect(aw.originalRequest == "修复登录态刷新并补充单元测试")
+        #expect(aw.receipts?.count == 2)
+        #expect(aw.receipts?[0].status == .verified)
+        #expect(aw.receipts?[1].status == .unknown)
+
+        let pageJSON = """
+        {
+          "entries": [
+            {"id": "ev-5", "seq": 5, "room_id": "room-1", "author": "你", "role": "user", "text": "hello", "is_thought": false, "is_tool": false, "is_error": false, "entry_kind": "message"}
+          ],
+          "has_more": true,
+          "oldest_seq": 5,
+          "total_count": 42
+        }
+        """
+        let page = try JSONDecoder().decode(TranscriptPage.self, from: Data(pageJSON.utf8))
+        #expect(page.hasMore)
+        #expect(page.oldestSeq == 5)
+        #expect(page.totalCount == 42)
+        #expect(page.entries.count == 1)
     }
 }

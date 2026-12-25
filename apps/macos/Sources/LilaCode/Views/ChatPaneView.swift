@@ -14,6 +14,8 @@ public struct ChatPaneView: View {
     @State private var matchIndex = 0
     @State private var membersPopoverOpen = false
     @State private var progressPopoverOpen = false
+    @State private var activeWorkPopoverOpen = false
+    @State private var lilaBriefingExpanded: Bool? = nil
     @State private var pinnedToBottom = true
     @State private var scrolledFromTop = false
     @State private var showScrollToBottomButton = false
@@ -76,6 +78,49 @@ public struct ChatPaneView: View {
                     .buttonStyle(SubtlePressStyle())
                     .popover(isPresented: $progressPopoverOpen, arrowEdge: .bottom) {
                         InProgressPopover()
+                            .environment(store)
+                    }
+                }
+
+                // Understated 交付回执 pill (only when non-overview project has Active Work receipts)
+                if store.activeProject?.overview == false,
+                   let aw = store.activeWork,
+                   let receipts = aw.receipts,
+                   !receipts.isEmpty {
+                    let verified = receipts.filter { $0.status == .verified }.count
+                    let failed = receipts.filter { $0.status == .failed }.count
+                    let unknown = receipts.filter { $0.status == .unknown }.count
+                    Button {
+                        activeWorkPopoverOpen.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if failed > 0 {
+                                Text("! \(failed)")
+                                    .foregroundStyle(Radix.red11.color)
+                            }
+                            if verified > 0 {
+                                Text("✓ \(verified)")
+                                    .foregroundStyle(Radix.jade11.color)
+                            }
+                            if unknown > 0 {
+                                Text("?")
+                                    .foregroundStyle(Radix.amber11.color)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(Radix.uiElement.color)
+                                .overlay(Capsule().strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5))
+                        )
+                    }
+                    .buttonStyle(SubtlePressStyle())
+                    .help("查看当前任务态与交付验证回执")
+                    .popover(isPresented: $activeWorkPopoverOpen, arrowEdge: .bottom) {
+                        ActiveWorkPopoverContent(work: aw)
                             .environment(store)
                     }
                 }
@@ -209,6 +254,80 @@ public struct ChatPaneView: View {
                 }
             }
 
+            // Persistent, collapsible cross-project briefing bar at the top of Lila room
+            // (so it stays immediately visible even when Lila already has chat history!)
+            if store.activeProject?.overview == true && !blocks.isEmpty {
+                let needsCount = store.briefing.needsYou.count
+                let workingCount = store.briefing.working.count
+                let completedCount = store.briefing.completed.count
+                let expanded = lilaBriefingExpanded ?? (needsCount > 0)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        withAnimation(AppleMotion.micro) {
+                            lilaBriefingExpanded = !expanded
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if needsCount > 0 {
+                                Circle()
+                                    .fill(Radix.amber9.color)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text("需要你决定 \(needsCount)")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Radix.amber11.color)
+                            } else if workingCount > 0 {
+                                AmbientThinkingDots()
+                                Text("\(workingCount) 个项目正在执行")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Radix.textPrimary.color)
+                            } else {
+                                Circle()
+                                    .fill(Radix.jade9.color)
+                                    .frame(width: 6, height: 6)
+                                Text("跨项目简报 · 全部运行平稳")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Radix.textSecondary.color)
+                            }
+
+                            if completedCount > 0 && needsCount == 0 {
+                                Text("· 最近完成 \(completedCount) 项")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Radix.textSecondary.color)
+                            }
+
+                            Spacer()
+
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Radix.textSecondary.color)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if expanded {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LilaBriefingView()
+                                .frame(maxWidth: 760, alignment: .leading)
+                                .padding(.horizontal, 24)
+                                .padding(.top, 8)
+                                .padding(.bottom, 12)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .frame(maxHeight: 340)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .background(Radix.panelBackground.color)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
+                }
+            }
+
             // Keep the composer mounted while searching or loading a room.
             if store.activeProject == nil {
                 VStack(spacing: 14) {
@@ -255,12 +374,47 @@ public struct ChatPaneView: View {
                     ZStack(alignment: .bottom) {
                         ScrollView(.vertical) {
                             LazyVStack(alignment: .leading, spacing: 12) {
-                                if blocks.isEmpty && store.activeRoomGates.isEmpty && !store.isBusy && store.roomLoadError == nil {
+                                if store.activeProject?.overview == true && blocks.isEmpty {
+                                    LilaBriefingView()
+                                } else if blocks.isEmpty && store.activeRoomGates.isEmpty && !store.isBusy && store.roomLoadError == nil {
                                     Text(store.activeProject?.name ?? "")
                                         .font(.title3.weight(.semibold)).lineLimit(2)
                                         .multilineTextAlignment(.center)
                                         .frame(maxWidth: .infinity).padding(.vertical, 56)
                                 }
+
+                                if store.hasOlderMessages {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            Task { await store.loadOlderMessages() }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                if store.loadingOlderMessages {
+                                                    ProgressView().controlSize(.mini)
+                                                } else {
+                                                    Image(systemName: "clock.arrow.circlepath")
+                                                        .font(.system(size: 11))
+                                                }
+                                                Text(store.loadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
+                                                    .font(.system(size: 12, weight: .medium))
+                                            }
+                                            .foregroundStyle(Radix.textSecondary.color)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(
+                                                Capsule()
+                                                    .fill(Radix.panelBackground.color)
+                                                    .overlay(Capsule().strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5))
+                                            )
+                                        }
+                                        .buttonStyle(SubtlePressStyle())
+                                        .disabled(store.loadingOlderMessages)
+                                        Spacer()
+                                    }
+                                    .padding(.bottom, 4)
+                                }
+
                                 ForEach(store.resolvedRoomGates) { g in
                                     ResolvedGateRowView(gate: g)
                                 }
@@ -285,7 +439,10 @@ public struct ChatPaneView: View {
                                     PendingReplyRow(memberName: replying)
                                 }
 
-                                ForEach(store.pendingRoomGates) { g in
+                                let briefingGateIDs = store.activeProject?.overview == true
+                                    ? Set(store.briefing.needsYou.map(\.gate.id))
+                                    : Set<String>()
+                                ForEach(store.pendingRoomGates.filter { !briefingGateIDs.contains($0.id) }) { g in
                                     ConfirmationCardView(gate: g)
                                 }
 

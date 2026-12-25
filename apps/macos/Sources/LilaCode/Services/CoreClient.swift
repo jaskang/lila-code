@@ -77,6 +77,12 @@ public final class CoreClient: Sendable {
         self.session = URLSession(configuration: cfg)
     }
 
+    init(baseURL: URL, token: String, session: URLSession) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+    }
+
     private func request<T: Decodable>(
         _ path: String,
         method: String = "GET",
@@ -110,12 +116,23 @@ public final class CoreClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    func shutdownIfIdle(dataDir: String, started: Int64) async throws {
+        struct Identity: Encodable { let data_dir: String; let started_at_unix: Int64 }
+        struct Result: Decodable { let ok: Bool }
+        let _: Result = try await request("v1/idle-shutdown", method: "POST",
+                                          body: Identity(data_dir: dataDir, started_at_unix: started))
+    }
+
     public func health() async throws -> HealthResponse {
         try await request("health")
     }
 
     public func workspace() async throws -> WorkspaceSnapshot {
         try await request("v1/workspace")
+    }
+
+    public func briefing() async throws -> WorkspaceBriefing {
+        try await request("v1/briefing")
     }
 
     public func search(_ query: String) async throws -> [WorkspaceSearchHit] {
@@ -175,6 +192,26 @@ public final class CoreClient: Sendable {
 
     public func transcript(roomID: String) async throws -> [TranscriptEntry] {
         try await request("v1/rooms/\(roomID)/transcript")
+    }
+
+    public func transcriptPage(roomID: String, limit: Int = 120, beforeSeq: Int64 = 0) async throws -> TranscriptPage {
+        var q = [
+            URLQueryItem(name: "paged", value: "1"),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if beforeSeq > 0 {
+            q.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
+        }
+        return try await request("v1/rooms/\(roomID)/transcript", queryItems: q)
+    }
+
+    public func activeWork(roomID: String, topic: String = "") async throws -> ActiveWorkState {
+        try await request("v1/rooms/\(roomID)/active-work", queryItems: [.init(name: "topic", value: topic)])
+    }
+
+    public func clearActiveWork(roomID: String, topic: String = "") async throws {
+        struct Resp: Decodable { let ok: Bool }
+        let _: Resp = try await request("v1/rooms/\(roomID)/active-work", method: "DELETE", queryItems: [.init(name: "topic", value: topic)])
     }
 
     @concurrent

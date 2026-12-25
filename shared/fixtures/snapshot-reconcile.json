@@ -4,6 +4,12 @@
   "cases": [
     {
       "name": "same_id_stale_snapshot_preserves_live_delta",
+      "snapshot_after": 2,
+      "events": [
+        { "type": "user_message", "payload": { "text": "hi" } },
+        { "type": "worker_message_delta", "payload": { "worker_id": "w1", "author": "Lila", "chunk": "A", "is_thought": false } },
+        { "type": "worker_message_delta", "payload": { "worker_id": "w1", "author": "Lila", "chunk": "B", "is_thought": false } }
+      ],
       "requested_at_sec": 1000,
       "live_writes": {
         "ev-11": 1002
@@ -11,7 +17,7 @@
       "tombstones": [],
       "current": [
         { "id": "ev-10", "seq": 10, "room_id": "r1", "author": "你", "role": "user", "text": "hi" },
-        { "id": "ev-11", "seq": 11, "room_id": "r1", "worker_id": "w1", "author": "Lila", "role": "assistant", "text": "AB" }
+        { "id": "ev-11", "seq": 12, "room_id": "r1", "worker_id": "w1", "author": "Lila", "role": "assistant", "text": "AB" }
       ],
       "snapshot": [
         { "id": "ev-10", "seq": 10, "room_id": "r1", "author": "你", "role": "user", "text": "hi" },
@@ -19,11 +25,17 @@
       ],
       "expected": [
         { "id": "ev-10", "seq": 10, "role": "user", "text": "hi" },
-        { "id": "ev-11", "seq": 11, "role": "assistant", "text": "AB" }
+        { "id": "ev-11", "seq": 12, "role": "assistant", "text": "AB" }
       ]
     },
     {
       "name": "cross_tool_segments_never_clobber_or_reorder",
+      "snapshot_after": 2,
+      "events": [
+        { "type": "worker_message_delta", "payload": { "worker_id": "w1", "author": "Codex", "chunk": "我先查。", "is_thought": false } },
+        { "type": "worker_tool_activity", "payload": { "worker_id": "w1", "author": "Codex", "label": "检查", "tool_call_id": "c1", "status": "done" } },
+        { "type": "worker_message_delta", "payload": { "worker_id": "w1", "author": "Codex", "chunk": "查完了，这是结果。", "is_thought": false } }
+      ],
       "requested_at_sec": 1000,
       "live_writes": {
         "ev-12": 1002

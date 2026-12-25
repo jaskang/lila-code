@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jarax/lila-code/core/internal/protocol"
@@ -21,10 +24,33 @@ type worker struct {
 	session               runtime.Session
 	done                  chan result
 	exited                chan struct{}
+	mu                    sync.Mutex
 	commands              []string
-	lastCommandOK         bool
-	output                strings.Builder // written only by the event pump
-	used, window          atomic.Int64
+
+	hasVerificationOK bool
+	receipts          []protocol.DeliveryReceipt
+	touchedFiles      []string
+	output            strings.Builder // written only by the event pump
+	used, window      atomic.Int64
+}
+
+func (w *worker) snapshotEvidence() (receipts []protocol.DeliveryReceipt, files []string, commands []string, verifiedOK bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	receipts = append([]protocol.DeliveryReceipt(nil), w.receipts...)
+	files = append([]string(nil), w.touchedFiles...)
+	commands = append([]string(nil), w.commands...)
+	verifiedOK = w.hasVerificationOK
+	return
+}
+
+func (w *worker) resetTurnEvidence() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hasVerificationOK = false
+	w.commands = nil
+	w.receipts = nil
+	w.touchedFiles = nil
 }
 
 func (s *CoreService) resolve(member protocol.Member, req protocol.SendChatRequest) (protocol.MemberModel, error) {
@@ -120,7 +146,8 @@ func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequ
 	cid := strings.TrimSpace(req.ClientMessageID)
 	committed := false
 	if cid != "" {
-		existing, claimed, err := s.store.ClaimClientMessage(room, cid)
+		raw, _ := json.Marshal(req)
+		existing, claimed, err := s.store.ClaimClientMessage(room, cid, fmt.Sprintf("%x", sha256.Sum256(raw)))
 		if err != nil {
 			return protocol.ClientMessageReceipt{}, err
 		}
@@ -184,19 +211,20 @@ func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequ
 		if len(req.Audio) > 0 && p.Runtime != protocol.RuntimeCodex {
 			return protocol.ClientMessageReceipt{}, errors.New("音频输入需要 Codex")
 		}
+		if err = s.store.MarkDispatching(room, cid); err != nil {
+			return protocol.ClientMessageReceipt{}, err
+		}
 		err = w.session.SendPrompt(context.Background(), runtime.Input{Text: formatTurnInput(req.Text, req.References, req.Quote), Images: req.Images, Audio: req.Audio}, true)
 		if err != nil {
 			return protocol.ClientMessageReceipt{}, err
 		}
-		env, err := s.emit(room, "user_message", map[string]any{"text": req.Text, "metadata": meta, "topic": r.topic})
+		env, err := s.store.AcceptMessage(room, cid, map[string]any{"text": req.Text, "metadata": meta, "topic": r.topic})
 		if err != nil {
 			return protocol.ClientMessageReceipt{}, err
 		}
 		evID := fmt.Sprintf("ev-%d", env.Seq)
 		committed = true
-		if cid != "" {
-			_ = s.store.CompleteClientReceipt(room, cid, evID, env.Seq)
-		}
+		s.broadcast(env)
 		return protocol.ClientMessageReceipt{
 			OK: true, Accepted: true, RoomID: room, ClientMessageID: cid, EventID: evID, Seq: env.Seq, CreatedAt: env.Timestamp,
 		}, nil
@@ -265,17 +293,19 @@ func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequ
 		s.tasks.Done()
 	}
 	s.progress(room, protocol.RelayProgress{MemberName: member.Name, Runtime: cfg.Runtime, Model: cfg.Model, Stage: req.Workflow})
-	env, err := s.emit(room, "user_message", map[string]any{"text": req.Text, "metadata": meta, "topic": req.TopicID, "action": req.ContextAction})
+	env, err := s.store.AcceptMessage(room, cid, map[string]any{"text": req.Text, "metadata": meta, "topic": req.TopicID, "action": req.ContextAction})
 	if err != nil {
 		finish()
 		return protocol.ClientMessageReceipt{}, err
 	}
 	evID := fmt.Sprintf("ev-%d", env.Seq)
 	committed = true
-	if cid != "" {
-		_ = s.store.CompleteClientReceipt(room, cid, evID, env.Seq)
-	}
+	s.broadcast(env)
 	req.Sequence = env.Seq
+	if req.ContextAction != "compact" {
+		err = s.recordActiveWorkUserMessage(room, req.Text, req.References, req.TopicID)
+	}
+	startErr := err
 	go func() {
 		defer finish()
 		if member.MaxAccess != protocol.AccessReadOnly && req.Workflow != "research" {
@@ -283,11 +313,20 @@ func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequ
 			lock.Lock()
 			defer lock.Unlock()
 		}
-		var err error
-		if req.Workflow != "" {
-			err = s.collaborate(ctx, *proj, members, req, cfg)
-		} else {
-			err = s.single(ctx, *proj, member, req, cfg)
+		res := taskResult{member: member.Name, readOnly: member.MaxAccess == protocol.AccessReadOnly || req.Workflow == "research"}
+		err := startErr
+		if err == nil {
+			if req.Workflow != "" {
+				err = s.collaborate(ctx, *proj, members, req, cfg, &res)
+			} else {
+				err = s.single(ctx, *proj, member, req, cfg, &res)
+			}
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if req.ContextAction != "compact" {
+			err = errors.Join(err, s.finishWork(room, req.TopicID, res, err))
 		}
 		if err != nil {
 			_, _ = s.emit(room, "worker_error", map[string]string{"worker_id": "", "author": member.Name, "message": err.Error()})
@@ -298,7 +337,7 @@ func (s *CoreService) SendChatWithReceipt(room string, req protocol.SendChatRequ
 	}, nil
 }
 
-func (s *CoreService) single(ctx context.Context, proj protocol.Project, m protocol.Member, req protocol.SendChatRequest, cfg protocol.MemberModel) error {
+func (s *CoreService) single(ctx context.Context, proj protocol.Project, m protocol.Member, req protocol.SendChatRequest, cfg protocol.MemberModel, res *taskResult) error {
 	room := proj.ChatID
 	all, err := s.threads(room)
 	if err != nil {
@@ -324,7 +363,7 @@ func (s *CoreService) single(ctx context.Context, proj protocol.Project, m proto
 	if err = s.saveThread(room, key, b); err != nil {
 		return err
 	}
-	text, err := s.turnText(proj, req, b)
+	text, err := s.turnText(proj, req, b, m.Name)
 	if err != nil {
 		return err
 	}
@@ -342,11 +381,14 @@ func (s *CoreService) single(ctx context.Context, proj protocol.Project, m proto
 		stage = "压缩上下文"
 	}
 	s.progress(room, w.progress(m.Name, stage))
-	if stage == "" {
-		details := []string{string(w.effective.Runtime), w.effective.Model, w.effective.Effort, w.effective.ServiceTier}
-		_, _ = s.emit(room, "worker_tool_activity", map[string]string{"worker_id": w.id, "author": m.Name, "tool_call_id": fmt.Sprintf("run-%d", req.Sequence), "label": "执行配置", "detail": strings.Join(slices.DeleteFunc(details, func(s string) bool { return s == "" }), " · "), "status": "done"})
+	if req.ContextAction != "compact" {
+		details := []string{string(cfg.Runtime), w.effective.Model, w.effective.Effort, w.effective.ServiceTier}
+		_, _ = s.emit(room, "worker_tool_activity", map[string]string{"worker_id": w.id, "author": m.Name, "tool_call_id": fmt.Sprintf("run-%d", req.Sequence), "label": "执行配置", "detail": strings.Join(slices.DeleteFunc(details, func(v string) bool { return v == "" }), " · "), "status": "done"})
 	}
-	_, err = s.execute(ctx, room, w, input, req.ContextAction == "compact")
+	w.resetTurnEvidence()
+	out, err := s.execute(ctx, room, w, input, req.ContextAction == "compact")
+	res.output = out
+	res.receipts, res.files, _, res.verified = w.snapshotEvidence()
 	if err != nil {
 		s.retire(w)
 		return err

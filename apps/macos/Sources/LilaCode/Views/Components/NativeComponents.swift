@@ -183,6 +183,10 @@ private struct AmbientShimmerRepresentable: NSViewRepresentable {
         nsView.update(text: text, font: font)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ShimmerLabelView, context: Context) -> CGSize? {
+        nsView.measuredSize(maxWidth: proposal.width)
+    }
+
     final class ShimmerLabelView: NSView {
         private let baseLabel = NSTextField(labelWithString: "")
         private let highlightLabel = NSTextField(labelWithString: "")
@@ -198,6 +202,8 @@ private struct AmbientShimmerRepresentable: NSViewRepresentable {
                 lbl.drawsBackground = false
                 lbl.lineBreakMode = .byTruncatingTail
                 lbl.maximumNumberOfLines = 1
+                lbl.cell?.usesSingleLineMode = true
+                lbl.cell?.wraps = false
                 lbl.wantsLayer = true
                 addSubview(lbl)
             }
@@ -231,6 +237,18 @@ private struct AmbientShimmerRepresentable: NSViewRepresentable {
             applyColors()
         }
 
+        func measuredSize(maxWidth: CGFloat?) -> CGSize {
+            let font = baseLabel.font ?? NSFont.systemFont(ofSize: 12.5, weight: .medium)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font]
+            let measured = (baseLabel.stringValue as NSString).size(withAttributes: attrs)
+            let intrinsic = baseLabel.intrinsicContentSize
+            // Add generous 6pt horizontal breathing room so CJK glyphs + ellipsis never truncate prematurely
+            let rawWidth = ceil(max(measured.width, intrinsic.width)) + 6
+            let width = maxWidth.map { min(rawWidth, $0) } ?? rawWidth
+            let height = ceil(max(measured.height, intrinsic.height))
+            return CGSize(width: width, height: height)
+        }
+
         private func applyColors() {
             baseLabel.textColor = Radix.textSecondary.nsColor
             highlightLabel.textColor = Radix.textPrimary.nsColor
@@ -251,7 +269,7 @@ private struct AmbientShimmerRepresentable: NSViewRepresentable {
         }
 
         override var intrinsicContentSize: NSSize {
-            baseLabel.intrinsicContentSize
+            measuredSize(maxWidth: nil)
         }
 
         override func layout() {

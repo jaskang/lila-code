@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -59,6 +60,14 @@ func runServe(args []string) {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatalf("create data dir: %v", err)
 	}
+	// Own the port before migrating or reconciling an existing database.
+	listener, err := net.Listen("tcp", *bind)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
 	st, err := store.Open(filepath.Join(*dataDir, "lila-v2.db"))
 	if err != nil {
 		log.Fatalf("open sqlite store: %v", err)
@@ -67,12 +76,13 @@ func runServe(args []string) {
 
 	selfBin, _ := os.Executable()
 	svc := service.New(service.Config{
-		DataDir:     *dataDir,
-		AuthToken:   strings.TrimSpace(*token),
-		CoreBaseURL: "http://" + *bind,
-		SelfBin:     selfBin,
-		AgyBin:      *agyBin,
-		CodexBin:    *codexBin,
+		DataDir:      *dataDir,
+		IdleShutdown: cancelRun,
+		AuthToken:    strings.TrimSpace(*token),
+		CoreBaseURL:  "http://" + *bind,
+		SelfBin:      selfBin,
+		AgyBin:       *agyBin,
+		CodexBin:     *codexBin,
 	}, st)
 	defer svc.Shutdown()
 
@@ -81,12 +91,12 @@ func runServe(args []string) {
 		Handler: server.New(svc),
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	go func() {
 		log.Printf("lila-core (Go) listening on http://%s (data=%s)", *bind, *dataDir)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen failed: %v", err)
 		}
 	}()

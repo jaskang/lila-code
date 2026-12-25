@@ -26,22 +26,29 @@
       "type": "worker_message_delta",
       "payload": { "worker_id": "w1", "author": "Codex", "chunk": "查完了，主文档在 DESIGN.md。", "is_thought": false }
     },
+    { "type": "worker_message_delta", "payload": { "worker_id": "w2", "author": "Lila", "chunk": "复", "is_thought": false } },
+    { "type": "worker_message_delta", "payload": { "worker_id": "w3", "author": "Gemini", "chunk": "收到", "is_thought": false } },
+    { "type": "worker_message_delta", "payload": { "worker_id": "w2", "author": "Lila", "chunk": "核", "is_thought": false } },
     {
       "type": "turn_page",
       "payload": { "summary": "确认架构文档位置" }
     }
   ],
   "expected_transcript": [
-    { "role": "user", "author": "你", "text": "帮我查一下架构文档", "is_tool": false },
-    { "role": "assistant", "author": "Codex", "text": "我先查一下。", "is_tool": false },
-    { "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "running" },
-    { "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "done" },
-    { "role": "assistant", "author": "Codex", "text": "查完了，主文档在 DESIGN.md。", "is_tool": false },
-    { "role": "system", "author": "系统", "entry_kind": "turn_page" }
+    { "first": 1, "seq": 1, "role": "user", "author": "你", "text": "帮我查一下架构文档", "is_tool": false },
+    { "first": 2, "seq": 3, "role": "assistant", "author": "Codex", "text": "我先查一下。", "is_tool": false },
+    { "first": 4, "seq": 4, "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "running" },
+    { "first": 5, "seq": 5, "role": "tool", "author": "Codex", "text": "读取 DESIGN.md", "is_tool": true, "tool_call_id": "tc-1", "tool_status": "done" },
+    { "first": 6, "seq": 6, "role": "assistant", "author": "Codex", "text": "查完了，主文档在 DESIGN.md。", "is_tool": false },
+    { "first": 7, "seq": 9, "role": "assistant", "author": "Lila", "text": "复核", "is_tool": false },
+    { "first": 8, "seq": 8, "role": "assistant", "author": "Gemini", "text": "收到", "is_tool": false },
+    { "first": 10, "seq": 10, "role": "system", "author": "系统", "entry_kind": "turn_page" }
   ],
   "expected_grouped_blocks": [
     { "kind": "user", "text": "帮我查一下架构文档" },
     { "kind": "assistant", "author": "Codex", "step_count": 1, "step_statuses": ["done"], "markdown_contains": ["我先查一下。", "查完了，主文档在 DESIGN.md。"] },
+    { "kind": "assistant", "author": "Lila", "markdown_contains": ["复核"] },
+    { "kind": "assistant", "author": "Gemini", "markdown_contains": ["收到"] },
     { "kind": "turn_page" }
   ]
 }

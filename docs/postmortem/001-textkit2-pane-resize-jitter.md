@@ -10,5 +10,5 @@
 
 ## 修复与防线
 - [NativeMarkdownView.swift](../../apps/macos/Sources/LilaCode/Views/NativeMarkdownView.swift)：关闭 `widthTracksTextView` 与 `isVerticallyResizable`，按整像素宽度精确缓存 `measuredSize`。
-- [ChatPaneView.swift](../../apps/macos/Sources/LilaCode/Views/ChatPaneView.swift)：消息流使用精确布局的 `VStack`；`onScrollGeometryChange` 检测 `visibleWidth` 变化时直接跳过自动滚底，并取消未完成的旧滚动任务。
+- [ChatPaneView.swift](../../apps/macos/Sources/LilaCode/Views/ChatPaneView.swift)：消息流使用 `LazyVStack` 配合底部锚点；`onScrollGeometryChange` 检测 `visibleWidth` 变化时直接跳过自动滚底。
 - 拖拽调宽期间通过 `AppStore.isResizingPanes` 静默屏蔽 `TracklessOverlayScroller` 绘制，防止内容高度变化闪出滚动条。

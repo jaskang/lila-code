@@ -249,16 +249,35 @@ func (s *CodexSession) handleNotification(method string, params json.RawMessage)
 			status = "error"
 		}
 		var evidence string
+		command, _ := item["command"].(string)
+		var files []string
+		if itemType == "fileChange" && status == "done" {
+			changes, _ := item["changes"].([]any)
+			for _, raw := range changes {
+				f, _ := raw.(map[string]any)
+				if path, _ := f["path"].(string); path != "" {
+					files = append(files, path)
+				}
+			}
+		}
 		if itemType == "commandExecution" && method == "item/completed" {
 			if code, ok := item["exitCode"].(float64); ok {
 				if code != 0 {
 					status = "error"
 				}
 				evidence = fmt.Sprintf("exit %.0f · %v", code, item["command"])
+			} else {
+				// An absent exit code cannot inherit an earlier successful check.
+				evidence = "exit unknown · " + command
+				if status == "done" {
+					status = "unknown"
+				}
 			}
 		}
 		s.events <- Event{
 			CommandResult: evidence,
+			Command:       command,
+			ChangedFiles:  files,
 			Kind:          EventToolActivity,
 			ToolCallID:    callID,
 			ToolLabel:     label,

@@ -195,6 +195,11 @@ public struct RichComposerView: View {
                 if press.modifiers.contains(.shift) {
                     return .ignored
                 }
+                // Let Chinese/Japanese/Korean IME commit composition instead of prematurely sending
+                if let inputClient = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
+                   inputClient.hasMarkedText() {
+                    return .ignored
+                }
                 if mentionOpen, clampedMentionIndex < items.count {
                     applyMention(items[clampedMentionIndex])
                     return .handled
@@ -217,16 +222,21 @@ public struct RichComposerView: View {
                 return .ignored
             }
 
-            if let running = store.runningMemberName, !store.sending {
-                if let relay = store.currentRelay {
-                    let values = [relay.stage, relay.runtime?.rawValue, relay.model, relay.effort, relay.serviceTier]
-                    let detail = values.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                    let usage = store.usage.map { " · \($0.used) / \($0.window) tokens" } ?? ""
-                    Text(detail + usage).font(.caption.monospacedDigit()).textSelection(.enabled)
-                }
-                Text(store.steeringConflict ?? "回车补充给 \(running)")
+            if let relay = store.currentRelay, !store.sending {
+                let details = [relay.stage, relay.runtime?.rawValue, relay.model, relay.effort, relay.serviceTier]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let usage = store.usage.map { " · \($0.used) / \($0.window) tokens" } ?? ""
+                Text(details + usage).font(.caption.monospacedDigit()).textSelection(.enabled)
+                    .foregroundStyle(Radix.textSecondary.color)
+            }
+            if let conflict = store.steeringConflict {
+                Text(conflict)
                     .font(.system(size: 12))
-                    .foregroundStyle(store.steeringConflict == nil ? Radix.textSecondary.color : Radix.amber11.color)
+                    .foregroundStyle(Radix.amber11.color)
+            } else if let running = store.runningMemberName, !store.sending, !store.draftText.isEmpty {
+                Text("回车补充给 \(running)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Radix.textSecondary.color)
             }
             HStack(spacing: 4) {
                 Button {
@@ -379,6 +389,9 @@ public struct RichComposerView: View {
 
     private func send() {
         guard canSend else { return }
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+            tv.unmarkText()
+        }
         AppleHaptics.commit()
         let room = store.activeRoomID
         let steer = store.isBusy

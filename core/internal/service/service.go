@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,12 +21,13 @@ import (
 )
 
 type Config struct {
-	DataDir     string
-	AuthToken   string
-	CoreBaseURL string
-	SelfBin     string
-	AgyBin      string
-	CodexBin    string
+	IdleShutdown func()
+	DataDir      string
+	AuthToken    string
+	CoreBaseURL  string
+	SelfBin      string
+	AgyBin       string
+	CodexBin     string
 }
 
 type pendingRuntimeApproval struct {
@@ -54,6 +56,7 @@ type CoreService struct {
 	subMu       sync.RWMutex
 	subscribers map[chan protocol.EventEnvelope]struct{}
 
+	workMu   sync.Mutex
 	threadMu sync.Mutex
 	relayMu  sync.Mutex
 	relays   map[string]*activeRelay
@@ -69,6 +72,7 @@ type CoreService struct {
 	approvalMu       sync.Mutex
 	runtimeApprovals map[string]pendingRuntimeApproval
 	gateWaiters      map[string]chan protocol.HumanGate
+	startedAt        time.Time
 }
 
 func New(cfg Config, st *store.Store) *CoreService {
@@ -101,10 +105,26 @@ func New(cfg Config, st *store.Store) *CoreService {
 		live:             make(map[string]*worker),
 		runtimeApprovals: make(map[string]pendingRuntimeApproval),
 		gateWaiters:      make(map[string]chan protocol.HumanGate),
+		startedAt:        time.Now().UTC(),
 	}
 }
 
 func (s *CoreService) AuthToken() string { return s.cfg.AuthToken }
+
+// Reserve shutdown under the same lock that admits new tasks.
+func (s *CoreService) RequestIdleShutdown(dir string, started int64) error {
+	s.relayMu.Lock()
+	defer s.relayMu.Unlock()
+	if s.cfg.IdleShutdown == nil || s.cfg.DataDir != dir || s.startedAt.Unix() != started {
+		return errors.New("不是当前客户端的 Core 实例")
+	}
+	if s.stopping || len(s.relays) > 0 {
+		return errors.New("Core 正在运行任务或已开始退出")
+	}
+	s.stopping = true
+	s.cfg.IdleShutdown()
+	return nil
+}
 
 func (s *CoreService) Shutdown() {
 	s.relayMu.Lock()
@@ -137,6 +157,10 @@ func (s *CoreService) emit(roomID, eventType string, payload any) (protocol.Even
 	if err != nil {
 		return env, err
 	}
+	s.broadcast(env)
+	return env, nil
+}
+func (s *CoreService) broadcast(env protocol.EventEnvelope) {
 	s.subMu.RLock()
 	for ch := range s.subscribers {
 		select {
@@ -145,7 +169,6 @@ func (s *CoreService) emit(roomID, eventType string, payload any) (protocol.Even
 		}
 	}
 	s.subMu.RUnlock()
-	return env, nil
 }
 
 func (s *CoreService) Health() (protocol.HealthResponse, error) {
@@ -156,12 +179,22 @@ func (s *CoreService) Health() (protocol.HealthResponse, error) {
 	s.workerMu.Lock()
 	active := len(s.live)
 	s.workerMu.Unlock()
+	s.relayMu.Lock()
+	tasks := len(s.relays)
+	s.relayMu.Unlock()
 	return protocol.HealthResponse{
 		Status:            "ok",
 		Version:           protocol.Version,
-		SingleUseApproval: true, ExecutionOptions: true,
-		LatestSeq:     seq,
-		ActiveWorkers: active,
+		SingleUseApproval: true,
+		ExecutionOptions:  true,
+		IdempotentSend:    true,
+		Briefing:          true,
+		ActiveWork:        true,
+		PagedTranscript:   true,
+		StartedAtUnix:     s.startedAt.Unix(),
+		LatestSeq:         seq,
+		ActiveWorkers:     active,
+		ActiveTasks:       tasks,
 	}, nil
 }
 
@@ -211,6 +244,71 @@ func (s *CoreService) WorkspaceSnapshot() (protocol.WorkspaceSnapshot, error) {
 		Activity:     activity,
 		Relays:       relays,
 		PendingGates: pendingGates,
+	}, nil
+}
+
+func (s *CoreService) WorkspaceBriefing() (protocol.WorkspaceBriefing, error) {
+	projects, err := s.store.ListProjects()
+	if err != nil {
+		return protocol.WorkspaceBriefing{}, err
+	}
+	projByRoom := make(map[string]protocol.Project, len(projects))
+	for _, p := range projects {
+		projByRoom[p.ChatID] = p
+	}
+
+	pendingGates, err := s.store.ListGates("", true)
+	if err != nil {
+		return protocol.WorkspaceBriefing{}, err
+	}
+	workerIDs := make([]string, 0, len(pendingGates))
+	for _, g := range pendingGates {
+		if g.WorkerID != "" {
+			workerIDs = append(workerIDs, g.WorkerID)
+		}
+	}
+	memberByWorker := s.store.WorkerMemberNames(workerIDs)
+
+	needsYou := make([]protocol.BriefingAttentionItem, 0, len(pendingGates))
+	for _, g := range pendingGates {
+		proj := projByRoom[g.RoomID]
+		needsYou = append(needsYou, protocol.BriefingAttentionItem{
+			Gate:        g,
+			ProjectID:   proj.ID,
+			ProjectName: proj.Name,
+			MemberName:  memberByWorker[g.WorkerID],
+		})
+	}
+
+	s.relayMu.Lock()
+	working := make([]protocol.BriefingWorkingItem, 0, len(s.relays))
+	for rid, r := range s.relays {
+		proj, ok := projByRoom[rid]
+		if !ok || proj.Overview {
+			continue
+		}
+		working = append(working, protocol.BriefingWorkingItem{
+			ProjectID:   proj.ID,
+			ProjectName: proj.Name,
+			RoomID:      rid,
+			Progress:    r.progress,
+		})
+	}
+	s.relayMu.Unlock()
+	sort.Slice(working, func(i, j int) bool {
+		return working[i].ProjectName < working[j].ProjectName
+	})
+
+	completed, err := s.store.ListRecentCompletions(6)
+	if err != nil {
+		return protocol.WorkspaceBriefing{}, err
+	}
+
+	return protocol.WorkspaceBriefing{
+		NeedsYou:  needsYou,
+		Working:   working,
+		Completed: completed,
+		UpdatedAt: time.Now().UTC(),
 	}, nil
 }
 
@@ -602,6 +700,10 @@ func (s *CoreService) ListTranscript(roomID string) ([]protocol.TranscriptEntry,
 	return s.store.ListTranscript(roomID)
 }
 
+func (s *CoreService) ListTranscriptPage(roomID string, limit int, beforeSeq int64) (protocol.TranscriptPage, error) {
+	return s.store.ListTranscriptPage(roomID, limit, beforeSeq)
+}
+
 func (s *CoreService) ListRoomFiles(roomID, query string) ([]protocol.RepoFileEntry, error) {
 	proj, err := s.store.GetProjectByRoom(roomID)
 	if err != nil || proj == nil {
@@ -666,6 +768,9 @@ func (s *CoreService) CreateGate(roomID string, req protocol.CreateGateRequest) 
 		"worker_id": g.WorkerID,
 		"title":     g.Title,
 	})
+	if err := s.updateGateWork(roomID); err != nil {
+		return g, err
+	}
 	return g, nil
 }
 
@@ -742,6 +847,7 @@ func (s *CoreService) ResolveGate(gateID string, req protocol.ResolveGateRequest
 		"status":          resolved.Status,
 		"decision_option": resolved.DecisionOption,
 	})
+	err = errors.Join(err, s.updateGateWork(resolved.RoomID))
 	return resolved, err
 }
 
@@ -966,10 +1072,34 @@ func (s *CoreService) pumpWorkerEvents(roomID, workerID, author string, ch <-cha
 				"is_thought": ev.IsThought,
 			})
 		case runtime.EventToolActivity:
-			if w.key == "" && ev.CommandResult != "" {
+			w.mu.Lock()
+			if ev.CommandResult != "" {
 				w.commands = append(w.commands, truncateRunes(ev.CommandResult, 512))
-				w.lastCommandOK = ev.ToolStatus == "done"
+				receipt := ClassifyCommandReceipt(ev.Command, ev.ToolStatus == "done")
+				if ev.ToolStatus == "unknown" {
+					receipt.Status = protocol.ReceiptUnknown
+				}
+				receipt.Detail = ev.ToolCallID
+				w.hasVerificationOK = receipt.Status == protocol.ReceiptVerified && receipt.Kind != "command"
+				w.receipts = append(w.receipts, receipt)
 			}
+			if ev.ToolStatus == "done" {
+				files := ev.ChangedFiles
+				if len(files) == 0 {
+					label := strings.ToLower(strings.TrimSpace(ev.ToolLabel))
+					for _, prefix := range []string{"edit ", "write ", "patch ", "create ", "修改文件", "filechange"} {
+						if strings.HasPrefix(label, prefix) {
+							files = []string{ev.ToolLabel}
+							break
+						}
+					}
+				}
+				for _, path := range files {
+					w.touchedFiles = appendUniqueBounded(w.touchedFiles, path, 20)
+					w.hasVerificationOK = false
+				}
+			}
+			w.mu.Unlock()
 			_, _ = s.emit(roomID, "worker_tool_activity", map[string]any{
 				"worker_id":    workerID,
 				"author":       author,

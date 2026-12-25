@@ -32,6 +32,22 @@ func New(svc *service.CoreService) http.Handler {
 	// Authenticated /v1 routes
 	v1 := http.NewServeMux()
 	v1.HandleFunc("GET /v1/workspace", s.handleWorkspace)
+	v1.HandleFunc("POST /v1/idle-shutdown", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Dir     string `json:"data_dir"`
+			Started int64  `json:"started_at_unix"`
+		}
+		if err := decodeBody(r, &req); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.svc.RequestIdleShutdown(req.Dir, req.Started); err != nil {
+			writeErr(w, 409, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+	v1.HandleFunc("GET /v1/briefing", s.handleBriefing)
 	v1.HandleFunc("POST /v1/workspace/projects", s.handleAddProject)
 	v1.HandleFunc("GET /v1/workspace/search", s.handleSearch)
 
@@ -46,6 +62,8 @@ func New(svc *service.CoreService) http.Handler {
 	v1.HandleFunc("PUT /v1/projects/{id}/settings", s.handlePutProjectSettings)
 
 	v1.HandleFunc("GET /v1/rooms/{id}/transcript", s.handleTranscript)
+	v1.HandleFunc("GET /v1/rooms/{id}/active-work", s.handleGetActiveWork)
+	v1.HandleFunc("DELETE /v1/rooms/{id}/active-work", s.handleClearActiveWork)
 	v1.HandleFunc("GET /v1/rooms/{id}/threads", func(w http.ResponseWriter, r *http.Request) {
 		result, err := s.svc.Threads(r.PathValue("id"))
 		if err != nil {
@@ -219,6 +237,32 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, ws)
 }
 
+func (s *Server) handleBriefing(w http.ResponseWriter, _ *http.Request) {
+	b, err := s.svc.WorkspaceBriefing()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+func (s *Server) handleGetActiveWork(w http.ResponseWriter, r *http.Request) {
+	aw, err := s.svc.GetActiveWork(r.PathValue("id"), r.URL.Query().Get("topic"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, aw)
+}
+
+func (s *Server) handleClearActiveWork(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.ClearActiveWork(r.PathValue("id"), r.URL.Query().Get("topic")); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	var req protocol.NewProjectRequest
 	if err := decodeBody(r, &req); err != nil {
@@ -346,7 +390,20 @@ func (s *Server) handlePutProjectSettings(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleTranscript(w http.ResponseWriter, r *http.Request) {
-	list, err := s.svc.ListTranscript(r.PathValue("id"))
+	roomID := r.PathValue("id")
+	q := r.URL.Query()
+	if q.Get("paged") == "1" || q.Get("paged") == "true" || q.Get("limit") != "" || q.Get("before_seq") != "" {
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		beforeSeq, _ := strconv.ParseInt(q.Get("before_seq"), 10, 64)
+		page, err := s.svc.ListTranscriptPage(roomID, limit, beforeSeq)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
+	list, err := s.svc.ListTranscript(roomID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
