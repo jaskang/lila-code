@@ -46,9 +46,6 @@ public struct MainShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var newProjectName = ""
-    @State private var newProjectPath = ""
-    @State private var renameDraft = ""
     @State private var sidebarDragOrigin: CGFloat = 238
     @State private var rightPaneDragOrigin: CGFloat = 380
 
@@ -188,66 +185,10 @@ public struct MainShellView: View {
             TurnPageSheet().environment(store)
         }
         .sheet(isPresented: $bindableStore.newProjectSheetOpen) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("新建空白项目")
-                    .font(.system(size: 15, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(Radix.textPrimary.color)
-                TextField("项目名称（例如：lila-demo）", text: $newProjectName)
-                    .textFieldStyle(.roundedBorder)
-                TextField("本地目录路径（留空将在 ~/.lila-code/projects 自动创建）", text: $newProjectPath)
-                    .textFieldStyle(.roundedBorder)
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("取消") { store.newProjectSheetOpen = false }
-                        .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                    Button("创建") {
-                        let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let path = newProjectPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !name.isEmpty else { return }
-                        AppleHaptics.commit()
-                        store.newProjectSheetOpen = false
-                        newProjectName = ""
-                        newProjectPath = ""
-                        Task {
-                            await store.addProject(name: name, rootPath: path.isEmpty ? nil : path, createIfMissing: true)
-                        }
-                    }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                    .disabled(newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 420)
-            .background(Radix.paneBackground.color)
+            ProjectNameSheet(project: nil)
         }
-        .sheet(item: $bindableStore.renameTargetProject) { proj in
-            VStack(alignment: .leading, spacing: 14) {
-                Text("重命名项目")
-                    .font(.system(size: 15, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(Radix.textPrimary.color)
-                TextField("项目名称", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("取消") { store.renameTargetProject = nil }
-                        .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                    Button("保存") {
-                        let target = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !target.isEmpty else { return }
-                        AppleHaptics.commit()
-                        store.renameTargetProject = nil
-                        Task { await store.renameProject(proj, to: target) }
-                    }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                    .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 380)
-            .background(Radix.paneBackground.color)
-            .onAppear { renameDraft = proj.name }
+        .sheet(item: $bindableStore.renameTargetProject) { project in
+            ProjectNameSheet(project: project)
         }
         .alert(
             "移除项目？",
@@ -263,7 +204,7 @@ public struct MainShellView: View {
                 Task { await store.deleteProject(proj) }
             }
         } message: { proj in
-            Text("将清除「\(proj.name)」的群聊与文档记录，磁盘上的代码目录与 .lila/ 文件会保留。")
+            Text("将清除「\(proj.name)」的群聊与文档记录，磁盘上的代码目录与 .lila/ 文件会保留。\n\(proj.rootPath)")
         }
     }
 }
@@ -277,11 +218,12 @@ private struct TurnPageSheet: View {
         let hasNote = !edits.pageNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 12) {
             Text("翻篇").font(.headline)
-            Text("开始新的上下文，保留聊天历史和原有记忆。可将关键决策追加到项目记忆。")
+            Text("本群所有成员将开始新上下文。历史消息和项目记忆会保留。")
                 .foregroundStyle(Radix.textSecondary.color)
             TextField("记忆摘要（可选）", text: $edits.pageNote, axis: .vertical)
                 .lineLimit(3...6)
                 .textFieldStyle(.roundedBorder)
+            Text("填写的摘要会追加到 .lila/memory.md").font(.caption).foregroundStyle(.secondary)
             if let error = edits.error { Text(error).foregroundStyle(Radix.red11.color) }
             if edits.editingMemory && hasNote {
                 Text("请先保存或取消正在编辑的项目记忆。").foregroundStyle(Radix.amber11.color)
@@ -289,7 +231,7 @@ private struct TurnPageSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { store.turnPageOpen = false }.keyboardShortcut(.cancelAction)
-                Button(hasNote ? "保存并翻篇" : "仅翻篇") { Task { await store.turnPage() } }
+                Button(hasNote ? "写入记忆并翻篇" : "翻篇") { Task { await store.turnPage() } }
                     .disabled(store.isBusy || store.sending || (edits.editingMemory && hasNote))
                     .keyboardShortcut(.defaultAction)
             }
@@ -297,5 +239,55 @@ private struct TurnPageSheet: View {
         .disabled(edits.turningPage)
         .interactiveDismissDisabled(edits.turningPage)
         .padding(20).frame(width: 420)
+    }
+}
+
+struct ProjectNameSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let project: Project?
+    @State private var name = ""
+    @State private var path = ""
+    @State private var failure: String?
+    @State private var saving = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        VStack(alignment: .leading, spacing: 12) {
+            Text(project == nil ? "新建空白项目" : "重命名项目").font(.headline)
+            LabeledContent("项目名称") { TextField("例如 lila-demo", text: $name).focused($focused) }
+            if project == nil {
+                LabeledContent("本地目录") {
+                    TextField("自动创建", text: $path)
+                    Button("选择…") { if let dir = CoreDaemon.pickFolder() { path = dir } }
+                }
+                let root = store.appSettings?.dataDir ?? "~/.lila-code"
+                Text(folder.isEmpty ? "将在 \(root)/projects 下自动创建独立目录" : "将使用 \(folder)")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            } else {
+                Text("仅修改显示名称，磁盘上的目录保持不变。").font(.caption).foregroundStyle(.secondary)
+            }
+            if let failure { Text(failure).foregroundStyle(Radix.red11.color).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(project == nil ? "创建" : "保存") {
+                    guard !saving else { return }
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        if let project {
+                            failure = await store.renameProject(project, to: trimmed)
+                        } else {
+                            failure = await store.addProject(name: trimmed, rootPath: folder.isEmpty ? nil : folder, createIfMissing: true)
+                        }
+                        if failure == nil { dismiss() }
+                    }
+                }.keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty || trimmed == project?.name)
+            }
+        }.padding(20).frame(width: 430).disabled(saving).interactiveDismissDisabled(saving)
+            .onAppear { name = project?.name ?? ""; focused = true }
     }
 }

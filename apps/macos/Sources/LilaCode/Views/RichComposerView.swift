@@ -33,12 +33,27 @@ public struct RichComposerView: View {
         let isArtifact: Bool
     }
 
-    /// Extracts the active `@query` token immediately before the end of draftText (if any).
+    @State private var selection: TextSelection?
+    @State private var compact = false
+
+    private var selectedRange: Range<String.Index> {
+        let text = store.draftText
+        if let selection, case .selection(let range) = selection.indices,
+           range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
+           range.lowerBound.samePosition(in: text) != nil, range.upperBound.samePosition(in: text) != nil {
+            return range
+        }
+        return text.endIndex..<text.endIndex
+    }
+
     private var activeMentionQuery: String? {
-        guard let atIdx = store.draftText.lastIndex(of: "@") else { return nil }
-        let suffix = String(store.draftText[store.draftText.index(after: atIdx)...])
-        if suffix.contains(" ") || suffix.contains("\n") { return nil }
-        return suffix
+        let range = selectedRange
+        guard range.isEmpty, let token = ComposerMention.token(in: store.draftText, at: range.lowerBound) else { return nil }
+        return String(store.draftText[token].dropFirst())
+    }
+
+    private var composing: Bool {
+        (NSApp?.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     private var mentionItems: [MentionItem] {
@@ -75,14 +90,13 @@ public struct RichComposerView: View {
     }
 
     private func applyMention(_ item: MentionItem) {
-        if let atIdx = store.draftText.lastIndex(of: "@"), activeMentionQuery != nil {
-            store.draftText = String(store.draftText[..<atIdx]) + item.insertText + " "
-        } else {
-            if !store.draftText.isEmpty && !store.draftText.hasSuffix(" ") && !store.draftText.hasSuffix("\n") {
-                store.draftText += " "
-            }
-            store.draftText += item.insertText + " "
-        }
+        insert(item.insertText)
+    }
+
+    private func insert(_ text: String) {
+        let (updated, caret) = ComposerMention.insert(text, in: store.draftText, selection: selectedRange)
+        store.draftText = updated
+        selection = TextSelection(insertionPoint: caret)
         AppleHaptics.impact()
         mentionOpen = false
         mentionIndex = 0
@@ -100,23 +114,7 @@ public struct RichComposerView: View {
                     .buttonStyle(.link).font(.callout)
             }
             if !store.draft.files.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(store.draft.files, id: \.self) { file in
-                            HStack(spacing: 5) {
-                                Image(systemName: "doc")
-                                Text(file.lastPathComponent)
-                                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 145)
-                                Button("移除附件", systemImage: "xmark") {
-                                    store.draft.files.removeAll { $0 == file }
-                                }.labelStyle(.iconOnly).buttonStyle(.plain)
-                            }
-                            .font(.system(size: 12)).padding(7)
-                            .background(Radix.uiElement.color, in: RoundedRectangle(cornerRadius: 7))
-                            .help(file.path)
-                        }
-                    }
-                }.fixedSize(horizontal: false, vertical: true)
+                DraftFiles().id(store.activeRoomID)
             }
             // Embedded reply quote strip
             if let quote = store.draftQuote {
@@ -160,6 +158,7 @@ public struct RichComposerView: View {
             TextField(
                 store.activeProject?.overview == true ? "发给 Lila…" : "发消息，@ 点名成员",
                 text: $bindableStore.draftText,
+                selection: $selection,
                 axis: .vertical
             )
             .textFieldStyle(.plain)
@@ -167,9 +166,9 @@ public struct RichComposerView: View {
             .foregroundStyle(Radix.textPrimary.color)
             .lineLimit(1...6)
             .focused($focused)
-            .onChange(of: store.draftText) { oldValue, newValue in
+            .onChange(of: activeMentionQuery) { oldValue, newValue in
                 guard oldValue != newValue else { return }
-                if activeMentionQuery != nil {
+                if newValue != nil && !composing {
                     mentionIndex = 0
                     mentionOpen = true
                 } else if mentionOpen {
@@ -177,17 +176,17 @@ public struct RichComposerView: View {
                 }
             }
             .onKeyPress(.downArrow, phases: .down) { _ in
-                guard mentionOpen, !items.isEmpty else { return .ignored }
+                guard !composing, mentionOpen, !items.isEmpty else { return .ignored }
                 mentionIndex = (clampedMentionIndex + 1) % items.count
                 return .handled
             }
             .onKeyPress(.upArrow, phases: .down) { _ in
-                guard mentionOpen, !items.isEmpty else { return .ignored }
+                guard !composing, mentionOpen, !items.isEmpty else { return .ignored }
                 mentionIndex = (clampedMentionIndex - 1 + items.count) % items.count
                 return .handled
             }
             .onKeyPress(.tab, phases: .down) { _ in
-                guard mentionOpen, clampedMentionIndex < items.count else { return .ignored }
+                guard !composing, mentionOpen, clampedMentionIndex < items.count else { return .ignored }
                 applyMention(items[clampedMentionIndex])
                 return .handled
             }
@@ -222,15 +221,6 @@ public struct RichComposerView: View {
                 return .ignored
             }
 
-            if let conflict = store.steeringConflict {
-                Text(conflict)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Radix.amber11.color)
-            } else if let running = store.runningMemberName, !store.sending, !store.draftText.isEmpty {
-                Text("回车补充给 \(running)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Radix.textSecondary.color)
-            }
             HStack(spacing: 4) {
                 Button {
                     store.pickAttachments()
@@ -263,8 +253,7 @@ public struct RichComposerView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 11))
-                        Text("翻篇")
-                            .font(.system(size: 12.5))
+                        if !compact { Text("翻篇").font(.system(size: 12.5)).fixedSize() }
                     }
                     .foregroundStyle(Radix.textSecondary.color)
                     .padding(.horizontal, 7)
@@ -274,9 +263,13 @@ public struct RichComposerView: View {
                 .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
                 .disabled(store.legacyCore || store.isBusy || !store.connected)
                 .opacity(store.legacyCore || store.isBusy || !store.connected ? 0.45 : 1)
-                .help("清理底层上下文并保留聊天历史与 .lila/memory.md")
+                .accessibilityLabel("翻篇").help("翻篇 · 本群所有成员开始新上下文，保留历史与项目记忆")
 
-                ExecutionControls()
+                ExecutionControls(compact: compact)
+                if let conflict = store.steeringConflict, !store.draftText.isEmpty {
+                    Image(systemName: "clock").foregroundStyle(Radix.amber11.color)
+                        .help(conflict).accessibilityLabel(conflict)
+                }
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: 26)
@@ -371,7 +364,15 @@ public struct RichComposerView: View {
                 .animation(nil, value: focused)
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 466 } action: { compact = $0 }
+        .onChange(of: store.composerInsertion) { _, text in
+            guard let text else { return }
+            insert(text)
+            store.composerInsertion = nil
+        }
+        .onChange(of: store.composerFocus) { focused = true }
         .onChange(of: store.selectedProjectID) { _, _ in
+            selection = nil
             mentionOpen = false
         }
         .frame(maxWidth: 760)

@@ -33,7 +33,8 @@ public struct LilaBriefingView: View {
         if workingCount > 0 {
             return "\(workingCount) 个项目正在自主执行，当前没有待确认事项。"
         }
-        return "所有项目运行平稳，当前没有待你决定的事项。"
+        let unverified = briefing.completed.filter { $0.status == "unverified" }.count
+        return unverified == 0 ? "当前没有待你决定的事项。" : "还有 \(unverified) 项结果尚未验证。"
     }
 
     public var body: some View {
@@ -116,7 +117,7 @@ public struct LilaBriefingView: View {
                                     }
                                 }
 
-                                ConfirmationCardView(gate: item.gate, indented: false)
+                                ConfirmationCardView(gate: item.gate, indented: false).id("gate-" + item.gate.id)
                             }
                         }
                     }
@@ -189,7 +190,7 @@ public struct LilaBriefingView: View {
             // 3. Recently Completed — calm receipt list across projects
             if !briefing.completed.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader(title: "最近完成", count: nil, accentDot: nil)
+                    sectionHeader(title: "最近结果", count: nil, accentDot: nil)
 
                     VStack(spacing: 0) {
                         ForEach(Array(briefing.completed.prefix(6).enumerated()), id: \.element.id) { idx, item in
@@ -200,7 +201,7 @@ public struct LilaBriefingView: View {
                                     .padding(.leading, 36)
                             }
                             BriefingRowButton {
-                                Task { await store.selectProject(item.projectID) }
+                                Task { await store.showCompletion(item) }
                             } content: {
                                 HStack(alignment: .top, spacing: 10) {
                                     Image(systemName: item.status == "unverified" ? "questionmark" : "checkmark")

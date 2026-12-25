@@ -35,7 +35,7 @@ public struct SidebarView: View {
             return "\(relay.memberName) 运行中"
         }
         if totalNeedsYouCount > 0 {
-            return "有 \(totalNeedsYouCount) 件事需要你决定"
+            return "有待处理事项"
         }
         let workingProjects = store.relays.count
         if workingProjects > 0 {
@@ -111,7 +111,7 @@ public struct SidebarView: View {
                         project: lila,
                         isSelected: store.selectedProjectID == lila.id,
                         subtitle: lilaSubtitle(for: lila),
-                        pendingCount: totalNeedsYouCount,
+                        pendingCount: 0,
                         overrideSubtitleForPending: false
                     ) {
                         Task { await store.selectProject(lila.id) }
@@ -138,6 +138,7 @@ public struct SidebarView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
+                    .disabled(!store.connected)
                     .fixedSize()
                 }
                 .padding(.top, 14)
@@ -200,7 +201,7 @@ public struct SidebarView: View {
                             Circle()
                                 .fill(quotaDotColor)
                                 .frame(width: 6.5, height: 6.5)
-                            Text(quotaSummaryText)
+                            Text(quotaSummaryText).help("Antigravity 与 Codex 各时间窗的最低剩余额度")
                                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(Radix.textSecondary.color)
@@ -280,8 +281,8 @@ public struct SidebarView: View {
     }
 
     private var quotaSummaryText: String {
-        let parts = [agyMinPct, codexMinPct].compactMap { $0.map { "\($0)%" } }
-        return parts.isEmpty ? "额度" : parts.joined(separator: " · ")
+        guard agyMinPct != nil || codexMinPct != nil else { return "额度" }
+        return "A " + (agyMinPct.map { "\($0)%" } ?? "—") + "  ·  C " + (codexMinPct.map { "\($0)%" } ?? "—")
     }
 
     private var quotaDotColor: Color {
@@ -414,9 +415,18 @@ private struct QuotaPopoverContent: View {
                 .buttonStyle(.plain)
             }
 
-            quotaSection(title: "Antigravity", rq: store.quota?.agy)
-            Divider()
-            quotaSection(title: "Codex", rq: store.quota?.codex)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    quotaSection(title: "Antigravity", rq: store.quota?.agy)
+                    Divider()
+                    quotaSection(title: "Codex", rq: store.quota?.codex)
+                }
+            }.frame(maxHeight: 330).scrollBounceBehavior(.basedOnSize)
+            if let error = store.quotaError {
+                Text(error).font(.caption).foregroundStyle(Radix.amber11.color)
+            } else if let date = store.quotaUpdated {
+                Text("更新于 " + date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(14)
         .frame(width: 268)
@@ -434,28 +444,35 @@ private struct QuotaPopoverContent: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Radix.textSecondary.color)
             }
-            if let buckets = rq?.groups.first?.buckets, !buckets.isEmpty {
-                ForEach(buckets) { b in
-                    let pct = Int((b.remainingFraction * 100).rounded())
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(b.window == "weekly" ? "每周周期" : b.window == "5h" ? "5 小时周期" : b.window)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Radix.textSecondary.color)
-                            Spacer()
-                            Text("\(pct)%")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(pct < 20 ? Radix.amber11.color : Radix.textPrimary.color)
-                        }
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Radix.uiElement.color)
-                                Capsule()
-                                    .fill(pct < 20 ? Radix.amber9.color : Radix.textPrimary.color.opacity(0.75))
-                                    .frame(width: geo.size.width * b.remainingFraction)
+            if let groups = rq?.groups {
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                    if groups.count > 1 { Text(group.name).font(.caption.weight(.medium)) }
+                    ForEach(group.buckets) { b in
+                        let pct = Int((b.remainingFraction * 100).rounded())
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(b.window.lowercased() == "weekly" ? "本周剩余" : b.window == "5h" ? "5 小时剩余" : b.label)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Radix.textSecondary.color)
+                                Spacer()
+                                Text("\(pct)%")
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(pct < 20 ? Radix.amber11.color : Radix.textPrimary.color)
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Radix.uiElement.color)
+                                    Capsule()
+                                        .fill(pct < 20 ? Radix.amber9.color : Radix.textPrimary.color.opacity(0.75))
+                                        .frame(width: geo.size.width * b.remainingFraction)
+                                }
+                            }
+                            .frame(height: 5)
+                            if let raw = b.resetTime, let date = try? Date(raw, strategy: .iso8601) {
+                                Text(date.formatted(date: .abbreviated, time: .shortened) + " 重置")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .frame(height: 5)
                     }
                 }
             }

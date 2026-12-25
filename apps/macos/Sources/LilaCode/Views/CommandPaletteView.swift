@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Raycast-grade ⌘K Command Palette:
 /// - Zero animation on keyboard navigation (↑ / ↓ / ↩ / Esc) — instant 0ms response
@@ -7,8 +8,10 @@ public struct CommandPaletteView: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
     @State private var hits: [WorkspaceSearchHit] = []
-    @State private var selectedIndex = 0
-    @State private var searchTask: Task<Void, Never>?
+    @State private var selection: String?
+    @State private var searching = false
+    @State private var failed = false
+    @State private var retry = 0
     @FocusState private var fieldFocused: Bool
 
     public init() {}
@@ -94,6 +97,7 @@ public struct CommandPaletteView: View {
 
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         for act in quickActions where q.isEmpty || act.title.lowercased().contains(q) {
+            if !store.connected && ["open", "new", "turn"].contains(act.id) { continue }
             list.append(PaletteItem(
                 id: "act-\(act.id)",
                 section: "快捷操作",
@@ -109,7 +113,7 @@ public struct CommandPaletteView: View {
 
     public var body: some View {
         let items = allItems
-        let clampedSelection = items.isEmpty ? 0 : min(max(selectedIndex, 0), items.count - 1)
+        let clampedSelection = items.firstIndex { $0.id == selection } ?? 0
 
         VStack(spacing: 0) {
             // Search input header
@@ -125,7 +129,7 @@ public struct CommandPaletteView: View {
                 if !query.isEmpty {
                     Button {
                         query = ""
-                        selectedIndex = 0
+                        selection = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
@@ -142,7 +146,15 @@ public struct CommandPaletteView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if items.isEmpty {
+                        if searching {
+                            Label("正在查找历史…", systemImage: "clock").font(.callout).padding(8)
+                        } else if failed {
+                            HStack {
+                                Text("历史搜索失败").foregroundStyle(.secondary)
+                                Button("重试") { retry += 1 }
+                            }.padding(8)
+                        }
+                        if items.isEmpty && !searching && !failed {
                             Text("没有匹配的群聊、消息或文档")
                                 .font(.system(size: 13))
                                 .foregroundStyle(Radix.textSecondary.color)
@@ -154,7 +166,7 @@ public struct CommandPaletteView: View {
                                     sectionHeader(item.section)
                                 }
                                 paletteRow(item: item, isSelected: idx == clampedSelection) {
-                                    selectedIndex = idx
+                                    selection = item.id
                                 }
                                 .id(item.id)
                             }
@@ -190,20 +202,20 @@ public struct CommandPaletteView: View {
         .frame(width: 550)
         .onAppear {
             fieldFocused = true
-            selectedIndex = 0
+            selection = nil
         }
         .onKeyPress(.downArrow) {
-            guard !items.isEmpty else { return .ignored }
-            selectedIndex = (clampedSelection + 1) % items.count
+            guard !composing, !items.isEmpty else { return .ignored }
+            selection = items[(clampedSelection + 1) % items.count].id
             return .handled
         }
         .onKeyPress(.upArrow) {
-            guard !items.isEmpty else { return .ignored }
-            selectedIndex = (clampedSelection - 1 + items.count) % items.count
+            guard !composing, !items.isEmpty else { return .ignored }
+            selection = items[(clampedSelection - 1 + items.count) % items.count].id
             return .handled
         }
         .onKeyPress(.return) {
-            guard clampedSelection < items.count else { return .ignored }
+            guard !composing, clampedSelection < items.count else { return .ignored }
             AppleHaptics.impact()
             items[clampedSelection].action()
             return .handled
@@ -212,23 +224,36 @@ public struct CommandPaletteView: View {
             store.commandPaletteOpen = false
             return .handled
         }
-        .onChange(of: query) { _, newValue in
-            selectedIndex = 0
-            searchTask?.cancel()
+        .onChange(of: query) { _, _ in
+            selection = nil
             hits = []
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                hits = []
-                return
-            }
-            searchTask = Task {
-                try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled else { return }
-                let results = await store.searchWorkspace(trimmed)
-                guard !Task.isCancelled else { return }
-                hits = results
-            }
         }
+        .task(id: SearchKey(query: query, retry: retry)) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            failed = false
+            searching = !trimmed.isEmpty
+            guard searching else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(90))
+                let results = try await store.searchWorkspace(trimmed)
+                try Task.checkCancellation()
+                if selection == nil { selection = allItems.first?.id }
+                hits = results
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+            searching = false
+        }
+    }
+
+    private struct SearchKey: Equatable {
+        let query: String
+        let retry: Int
+    }
+
+    private var composing: Bool {
+        (NSApp?.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     private var filteredProjects: [Project] {

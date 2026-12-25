@@ -1394,9 +1394,21 @@ func (s *CoreService) ExecuteMcpTool(req protocol.McpToolCallRequest) protocol.M
 
 func mentionedMember(members []protocol.Member, text string) *protocol.Member {
 	lower := strings.ToLower(text)
+	word := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
+	}
 	for i := range members {
-		if strings.Contains(lower, "@"+strings.ToLower(members[i].Name)) {
-			return &members[i]
+		token := "@" + strings.ToLower(members[i].Name)
+		for rest := lower; ; {
+			pos := strings.Index(rest, token)
+			if pos < 0 {
+				break
+			}
+			end := pos + len(token)
+			if (pos == 0 || !word(rest[pos-1])) && (end == len(rest) || !word(rest[end])) {
+				return &members[i]
+			}
+			rest = rest[end:]
 		}
 	}
 	return nil

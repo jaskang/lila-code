@@ -10,6 +10,24 @@ public struct GlobalSettingsView: View {
     @State private var asanaWorkspace = ""
     @State private var githubEnabled = false
 
+    @State private var saving = false
+    @State private var confirmDiscard = false
+    @State private var result: [GlobalSettingsTab: String] = [:]
+    private var engineDirty: Bool {
+        guard let current = store.appSettings else { return false }
+        return current.agyBin != agyBin || current.codexBin != codexBin || current.preferredIDE != preferredIDE
+    }
+    private var integrationDirty: Bool {
+        guard let current = store.appSettings else { return false }
+        return current.asanaEnabled != asanaEnabled || current.asanaWorkspace != asanaWorkspace || current.githubEnabled != githubEnabled
+    }
+
+    private func close() {
+        guard !saving else { return }
+        if engineDirty || integrationDirty { confirmDiscard = true }
+        else { store.globalSettingsOpen = false }
+    }
+
     public init() {}
 
     public var body: some View {
@@ -64,8 +82,15 @@ public struct GlobalSettingsView: View {
                         .tracking(-0.2)
                         .foregroundStyle(Radix.textPrimary.color)
                     Spacer()
+                    if saving { ProgressView().controlSize(.small) }
+                    if store.appSettings == nil && store.globalSettingsTab != .appearance {
+                        Text("配置未加载，连接后可编辑").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let message = result[store.globalSettingsTab] {
+                        Text(message).font(.caption).lineLimit(2).textSelection(.enabled).help(message)
+                    }
                     Button {
-                        store.globalSettingsOpen = false
+                        close()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11.5, weight: .medium))
@@ -84,8 +109,8 @@ public struct GlobalSettingsView: View {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 20) {
                         switch store.globalSettingsTab {
-                        case .engines: enginesTab
-                        case .integrations: integrationsTab
+                        case .engines: enginesTab.disabled(store.appSettings == nil)
+                        case .integrations: integrationsTab.disabled(store.appSettings == nil)
                         case .appearance: appearanceTab
                         }
                     }
@@ -99,6 +124,14 @@ public struct GlobalSettingsView: View {
         }
         .frame(width: 780, height: 520)
         .onAppear { hydrateFromStore() }
+        .onChange(of: store.appSettings) { old, _ in if old == nil { hydrateFromStore() } }
+        .disabled(saving)
+        .interactiveDismissDisabled(saving || engineDirty || integrationDirty)
+        .onExitCommand(perform: close)
+        .confirmationDialog("放弃未保存的设置？", isPresented: $confirmDiscard) {
+            Button("放弃更改", role: .destructive) { store.globalSettingsOpen = false }
+            Button("继续编辑", role: .cancel) {}
+        }
     }
 
     private func hydrateFromStore() {
@@ -131,6 +164,9 @@ public struct GlobalSettingsView: View {
                 .buttonStyle(SecondaryActionButtonStyle(compact: true))
             }
 
+            if let error = store.agentError {
+                Text(error).textSelection(.enabled).foregroundStyle(Radix.amber11.color)
+            }
             VStack(spacing: 0) {
                 ForEach(Array(store.localAgents.enumerated()), id: \.element.id) { idx, agent in
                     if idx > 0 { Divider() }
@@ -152,7 +188,8 @@ public struct GlobalSettingsView: View {
                                         .background(RoundedRectangle(cornerRadius: 4).fill(Radix.uiElement.color))
                                 }
                             }
-                            Text(agent.available ? "\(agent.models.count) 个可用模型" : (agent.error ?? agent.installHint))
+                            Text(agent.available ? (agent.models.isEmpty ? "已检测到 CLI · 模型列表未获取" : "已检测到 CLI · \(agent.models.count) 个可用模型") : (agent.error ?? agent.installHint))
+                                .textSelection(.enabled)
                                 .font(.system(size: 12))
                                 .foregroundStyle(agent.available ? Radix.textSecondary.color : Radix.amber11.color)
                                 .padding(.leading, 14)
@@ -215,16 +252,17 @@ public struct GlobalSettingsView: View {
                 HStack {
                     Spacer()
                     Button("保存引擎配置") {
-                        AppleHaptics.commit()
+                        saving = true
+                        result[.engines] = nil
                         Task {
-                            await store.updateAppSettings(
-                                agyBin: agyBin,
-                                codexBin: codexBin,
-                                preferredIDE: preferredIDE
-                            )
+                            let failure = await store.updateAppSettings(agyBin: agyBin, codexBin: codexBin, preferredIDE: preferredIDE)
+                            result[.engines] = failure ?? (store.agentError == nil ? "配置已保存" : "已保存，检测失败")
+                            saving = false
                         }
                     }
                     .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .disabled(!engineDirty)
+                    .onChange(of: engineDirty) { _, changed in if changed { result[.engines] = nil } }
                 }
             }
             .padding(14)
@@ -238,7 +276,7 @@ public struct GlobalSettingsView: View {
 
     @ViewBuilder
     private var integrationsTab: some View {
-        Text("接入外部工具后，Lila 会主动感知新工单与动态，并在对应项目群聊中汇总或按群规推进；所有对外回复与 PR 仍需你确认。")
+        Text("这里只保存接入偏好，尚未验证账号连接。保存后不会自动开始监听或同步。")
             .font(.system(size: 12.5))
             .foregroundStyle(Radix.textSecondary.color)
 
@@ -247,7 +285,7 @@ public struct GlobalSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Asana")
                         .font(.system(size: 13.5, weight: .medium))
-                    Text("监听指派给你的任务更新并主动推送到 Lila 与对应项目群")
+                    Text("记录工作区与项目关联偏好 · 连接未验证")
                         .font(.system(size: 12))
                         .foregroundStyle(Radix.textSecondary.color)
                 }
@@ -264,7 +302,7 @@ public struct GlobalSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("GitHub")
                         .font(.system(size: 13.5, weight: .medium))
-                    Text("允许在确认后创建 Pull Request 并同步 Review 评论")
+                    Text("记录 Pull Request 与评审偏好 · 连接未验证")
                         .font(.system(size: 12))
                         .foregroundStyle(Radix.textSecondary.color)
                 }
@@ -273,16 +311,17 @@ public struct GlobalSettingsView: View {
             HStack {
                 Spacer()
                 Button("保存接入配置") {
-                    AppleHaptics.commit()
+                    saving = true
+                    result[.integrations] = nil
                     Task {
-                        await store.updateAppSettings(
-                            asanaEnabled: asanaEnabled,
-                            asanaWorkspace: asanaWorkspace,
-                            githubEnabled: githubEnabled
-                        )
+                        let failure = await store.updateAppSettings(asanaEnabled: asanaEnabled, asanaWorkspace: asanaWorkspace, githubEnabled: githubEnabled)
+                        result[.integrations] = failure ?? "偏好已保存 · 尚未验证连接"
+                        saving = false
                     }
                 }
                 .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                .disabled(!integrationDirty)
+                .onChange(of: integrationDirty) { _, changed in if changed { result[.integrations] = nil } }
             }
         }
         .padding(14)
@@ -320,22 +359,17 @@ public struct GlobalSettingsView: View {
                 Text("本地 Go Core 服务")
                     .font(.system(size: 13.5, weight: .medium))
                 Spacer()
-                Text(store.connected ? "在线 · 127.0.0.1:47910 · #\(store.latestSeq)" : store.bootNote)
+                Text(store.connected ? "在线" : "未连接")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(store.connected ? Radix.jade11.color : Radix.amber11.color)
             }
 
-            if let dir = store.appSettings?.dataDir {
-                Divider()
-                HStack {
-                    Text("数据目录")
-                        .font(.system(size: 13.5, weight: .medium))
-                    Spacer()
-                    Text(dir)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Radix.textSecondary.color)
-                        .lineLimit(1)
-                }
+            DisclosureGroup("诊断详情") {
+                let diagnostics = "Core \(store.coreVersion ?? "未知") · 127.0.0.1:47910 · 事件序号 \(store.latestSeq)"
+                Text(diagnostics).font(.caption.monospaced()).textSelection(.enabled)
+                if !store.connected { Text(store.bootNote).textSelection(.enabled) }
+                if let dir = store.appSettings?.dataDir { Text("数据目录 " + dir).textSelection(.enabled) }
+                Button("复制服务信息") { store.copyToClipboard(diagnostics) }
             }
         }
         .padding(14)
@@ -351,15 +385,10 @@ public struct GlobalSettingsView: View {
                 .foregroundStyle(Radix.textPrimary.color)
 
             VStack(spacing: 0) {
-                shortcutRow("全局搜索（消息 / 文档 / 记忆 / 群规）", "⌘K")
-                Divider()
-                shortcutRow("查找当前对话", "⌘F")
-                Divider()
-                shortcutRow("展开 / 收起侧栏", "⌘B")
-                Divider()
-                shortcutRow("打开 / 关闭项目设置", "⌘I")
-                Divider()
-                shortcutRow("打开全局设置", "⌘,")
+                ForEach(AppShortcut.allCases, id: \.self) { shortcut in
+                    if shortcut != AppShortcut.allCases.first { Divider() }
+                    shortcutRow(shortcut.title, shortcut.label)
+                }
             }
             .padding(.horizontal, 14)
             .background(

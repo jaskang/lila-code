@@ -6,6 +6,7 @@ import SwiftUI
 ///   unified collapsible Trace (zero hover jitter), inline .md doc pills,
 ///   and icon-only Copy (with SF Symbol replace animation!) + Reply strictly below content.
 public struct MessageRowView: View {
+    @Environment(\.chatSearch) private var search
     public let block: ChatBlock
     public let isLast: Bool
     public let isRunning: Bool
@@ -23,7 +24,7 @@ public struct MessageRowView: View {
         case .turnPage(_, let label):
             HStack(spacing: 12) {
                 Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
-                Text(label)
+                Text(SearchHighlights.apply(AttributedString(label), query: search))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Radix.textSecondary.color)
                 Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
@@ -87,11 +88,13 @@ public struct PendingReplyRow: View {
 }
 
 private struct UserBubbleRow: View {
+    @Environment(\.chatSearch) private var search
     let entry: TranscriptEntry
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
     @State private var copied = false
+    @FocusState private var actionFocused: Bool
 
     @ViewBuilder private var topicLabel: some View {
         if let topic = entry.topic, !topic.isEmpty {
@@ -126,7 +129,7 @@ private struct UserBubbleRow: View {
                 .help(quote.messageID == nil ? quote.excerpt : "定位原消息")
             }
             if !entry.text.isEmpty {
-                Text(entry.text)
+                Text(SearchHighlights.apply(AttributedString(entry.text), query: search))
                     .font(.system(size: 14))
                     .lineSpacing(4.5)
                     .foregroundStyle(Radix.textPrimary.color)
@@ -154,7 +157,7 @@ private struct UserBubbleRow: View {
                 if let meta = entry.metadata, let names = meta.attachmentNames, !names.isEmpty {
                     MessageAttachmentLayout {
                         ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                            MessageAttachmentView(name: name, source: meta.imageSource(at: index))
+                            MessageAttachmentView(name: name, meta: meta, index: index)
                         }
                     }
                 }
@@ -195,11 +198,12 @@ private struct UserBubbleRow: View {
                     }
                 }
             }
-            .opacity(hovering || copied ? 1 : 0.8)
+            .opacity(hovering || copied || actionFocused ? 1 : 0.01)
             .animation(.easeOut(duration: 0.14), value: hovering)
             .animation(.easeOut(duration: 0.14), value: copied)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .focused($actionFocused)
         .onHover { hovering = $0 }
     }
 }
@@ -212,10 +216,13 @@ private struct AssistantMessageRow: View {
     @Environment(AppStore.self) private var store
     @State private var hovering = false
     @State private var copied = false
+    @FocusState private var actionFocused: Bool
 
     private var matchedMember: Member? {
         store.members.first(where: { $0.name.caseInsensitiveCompare(block.author) == .orderedSame })
     }
+
+    @State private var showingConfiguration = false
 
     private var mentionedArtifacts: [ArtifactSummary] {
         store.artifacts.filter { block.markdown.contains($0.name) }
@@ -242,14 +249,21 @@ private struct AssistantMessageRow: View {
                             .tracking(0.15)
                             .foregroundStyle(Radix.textSecondary.color)
                     }
+                    if let configuration = block.configuration, !configuration.isEmpty {
+                        Button { showingConfiguration.toggle() } label: {
+                            Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.plain).help("执行配置").accessibilityLabel("查看执行配置")
+                        .popover(isPresented: $showingConfiguration) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("执行配置").font(.headline)
+                                Text(configuration).font(.callout).textSelection(.enabled)
+                            }.padding(14).frame(maxWidth: 340)
+                        }
+                    }
                 }
                 .frame(height: 28, alignment: .leading)
-
-                if let configuration = block.configuration, !configuration.isEmpty {
-                    DisclosureGroup("执行配置") { Text(configuration).textSelection(.enabled) }
-                        .font(.caption)
-                        .foregroundStyle(Radix.textSecondary.color)
-                }
 
                 // Unified collapsible Trace (transparent, zero hover jitter, deduplicated steps)
                 if !block.steps.isEmpty {
@@ -351,13 +365,14 @@ private struct AssistantMessageRow: View {
                         }
                     }
                     .padding(.leading, -5)
-                    .opacity(hovering || copied ? 1 : (isLast ? 1 : 0.85))
+                    .opacity(hovering || copied || actionFocused ? 1 : 0.01)
                     .animation(.easeOut(duration: 0.14), value: hovering)
                     .animation(.easeOut(duration: 0.14), value: copied)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .focused($actionFocused)
         .onHover { hovering = $0 }
     }
 }
@@ -381,13 +396,14 @@ private struct ActionIconButton: View {
                 )
         }
         .buttonStyle(SubtlePressStyle())
-        .help(help)
+        .help(help).accessibilityLabel(help)
         .onHover { hovering = $0 }
     }
 }
 
 /// Transparent collapsible Trace (zero hover jitter via constant padding + negative offset).
 public struct ExecutionTraceView: View {
+    @Environment(\.chatSearch) private var search
     public let steps: [ToolStep]
     public let isRunning: Bool
     public let hasError: Bool
@@ -396,7 +412,7 @@ public struct ExecutionTraceView: View {
     @State private var hoveringHeader = false
 
     private var isOpen: Bool {
-        manualOpen ?? (isRunning || hasError)
+        !search.isEmpty || (manualOpen ?? (isRunning || hasError))
     }
 
     private var summaryText: String {
@@ -404,7 +420,7 @@ public struct ExecutionTraceView: View {
             return "正在执行 · \(active.label)"
         }
         if hasError {
-            return "已执行 \(steps.count) 项操作 · 存在异常"
+            return (steps.first { $0.status == .error }?.label ?? "操作") + "失败 · 查看输出"
         }
         return "已执行 \(steps.count) 项操作"
     }
@@ -463,18 +479,24 @@ public struct ExecutionTraceView: View {
                                         .font(.system(size: 10.5, weight: .medium))
                                         .foregroundStyle(Radix.red11.color)
                                 }
-                                Text(step.label)
+                                Text(SearchHighlights.apply(AttributedString(step.label), query: search))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(step.status == .error ? Radix.red11.color : Radix.textSecondary.color)
                                     .lineLimit(1)
                             }
                             if let detail = step.detail, !detail.isEmpty {
+                                if step.status == .error {
+                                    Text(TraceFailure.summary(detail)).lineLimit(2).textSelection(.enabled)
+                                        .font(.caption).foregroundStyle(Radix.red11.color).padding(.leading, 18)
+                                }
                                 DisclosureGroup {
                                     ScrollView([.vertical, .horizontal]) {
-                                        Text(verbatim: detail).textSelection(.enabled)
+                                        Text(SearchHighlights.apply(AttributedString(detail), query: search)).textSelection(.enabled)
                                     }.frame(maxHeight: 240)
                                 } label: {
-                                    Text(verbatim: detail).lineLimit(1)
+                                    let match = search.isEmpty ? nil : detail.range(of: search, options: .caseInsensitive)
+                                    let preview = match.map { String(detail[$0.lowerBound...].prefix(150)) } ?? String(detail.prefix(150))
+                                    Text(SearchHighlights.apply(AttributedString(preview), query: search)).lineLimit(1)
                                 }
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(Radix.textSecondary.color)
@@ -502,6 +524,8 @@ public struct ConfirmationCardView: View {
     public let gate: HumanGate
     public let indented: Bool
     @Environment(AppStore.self) private var store
+    @FocusState private var headingFocused: Bool
+    @State private var deferred = false
     @State private var answers: [String: String] = [:]
     @State private var form = "{}"
     private var questions: [GateForm.Question] { gate.metadata?.questions ?? [] }
@@ -512,7 +536,9 @@ public struct ConfirmationCardView: View {
     }
     @State private var commentOpen = false
     @State private var comment = ""
-    @State private var submitting = false
+    @State private var customQuestions: Set<String> = []
+    @State private var customAnswers: [String: String] = [:]
+    private var submitting: Bool { store.resolvingGates.contains(gate.id) }
 
     public init(gate: HumanGate, indented: Bool = true) {
         self.gate = gate
@@ -526,113 +552,146 @@ public struct ConfirmationCardView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(gate.kind == .permissionApproval ? Radix.amber11.color : Radix.blue11.color)
                 Text(gate.title)
+                    .focusable()
+                    .focused($headingFocused)
+                    .task(id: store.highlightedBlockID) {
+                        guard store.highlightedBlockID == "gate-" + gate.id else { return }
+                        deferred = false
+                        await Task.yield()
+                        headingFocused = true
+                    }
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Radix.textPrimary.color)
                 Spacer()
             }
 
-            ForEach(questions) { question in
-                let reply = Binding(get: { answers[question.id] ?? "" }, set: { answers[question.id] = $0 })
-                Text(question.question).font(.body)
-                if question.isSecret == true {
-                    SecureField("输入回答", text: reply)
-                } else {
-                    ForEach(question.options ?? [], id: \.label) { option in
-                        Button { reply.wrappedValue = option.label } label: {
-                            Label(option.label, systemImage: reply.wrappedValue == option.label ? "checkmark.circle.fill" : "circle")
-                        }.buttonStyle(.plain)
-                        if let detail = option.description { Text(detail).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    TextField("输入回答", text: reply)
-                }
-            }
-            if questions.isEmpty && !gate.summary.isEmpty {
-                Text(gate.summary).textSelection(.enabled)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Radix.textSecondary.color)
-            }
-
-            if gate.metadata?.mode == "form" {
-                TextField("JSON 对象", text: $form, axis: .vertical).textFieldStyle(.roundedBorder)
-            }
-            if !gate.artifactRefs.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(gate.artifactRefs, id: \.self) { ref in
-                        Button {
-                            Task {
-                                if gate.roomID != store.activeRoomID,
-                                   let targetProject = store.projects.first(where: { $0.chatID == gate.roomID }) {
-                                    await store.selectProject(targetProject.id)
-                                }
-                                await store.openArtifactReader(name: ref)
+            if deferred {
+                Button("继续处理") { deferred = false }.buttonStyle(.borderless)
+            } else {
+                ForEach(questions) { question in
+                    let reply = Binding(get: { answers[question.id] ?? "" }, set: { answers[question.id] = $0 })
+                    Text(question.question).font(.body)
+                    if question.isSecret == true {
+                        SecureField("输入回答", text: reply)
+                    } else {
+                        ForEach(question.options ?? [], id: \.label) { option in
+                            Button {
+                                customQuestions.remove(question.id)
+                                reply.wrappedValue = option.label
+                            } label: {
+                                Label(option.label, systemImage: !customQuestions.contains(question.id) && reply.wrappedValue == option.label ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain)
+                            if let detail = option.description { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        if question.options?.isEmpty == false {
+                            let custom = customQuestions.contains(question.id)
+                            Button {
+                                customQuestions.insert(question.id)
+                                reply.wrappedValue = customAnswers[question.id] ?? ""
+                            } label: {
+                                Label("其他…", systemImage: custom ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain)
+                            if custom {
+                                TextField("输入其他回答", text: Binding(get: { reply.wrappedValue }, set: {
+                                    customAnswers[question.id] = $0
+                                    reply.wrappedValue = $0
+                                }))
                             }
+                        } else {
+                            TextField("输入回答", text: reply)
+                        }
+                    }
+                }
+                if !gate.summary.isEmpty {
+                    Text(gate.summary).textSelection(.enabled)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Radix.textSecondary.color)
+                }
+
+                if gate.metadata?.mode == "form" {
+                    Text("JSON 对象，例如 {\"name\":\"demo\"}").font(.caption).foregroundStyle(.secondary)
+                    if !gate.acceptsForm(form) { Text("请输入有效的 JSON 对象").foregroundStyle(.red) }
+                    TextField("JSON 对象", text: $form, axis: .vertical).textFieldStyle(.roundedBorder)
+                }
+                if !gate.artifactRefs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(gate.artifactRefs, id: \.self) { ref in
+                            Button {
+                                Task {
+                                    if gate.roomID != store.activeRoomID,
+                                       let targetProject = store.projects.first(where: { $0.chatID == gate.roomID }) {
+                                        await store.selectProject(targetProject.id)
+                                    }
+                                    await store.openArtifactReader(name: ref)
+                                }
+                            } label: {
+                                Label(ref, systemImage: "doc.text")
+                                    .lineLimit(1).truncationMode(.middle).help(ref)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Radix.textPrimary.color)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .fill(Radix.panelBackground.color)
+                                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5))
+                                    )
+                            }
+                            .buttonStyle(SubtlePressStyle())
+                        }
+                    }
+                }
+
+                if gate.onlyRejection {
+                    Text("引擎没有提供单次授权选项，仅可拒绝。")
+                        .font(.callout).foregroundStyle(Radix.amber11.color)
+                }
+
+                if commentOpen {
+                    TextField("写下补充说明或修改意见…", text: $comment)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13))
+                }
+
+                HStack(spacing: 8) {
+                    if gate.kind == .humanReview {
+                        Button {
+                            withAnimation(AppleMotion.micro) { commentOpen.toggle() }
                         } label: {
-                            Label(ref, systemImage: "doc.text")
-                                .lineLimit(1).truncationMode(.middle).help(ref)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Radix.textPrimary.color)
+                            Text(commentOpen ? "收起备注" : "备注")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Radix.textSecondary.color)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .fill(Radix.panelBackground.color)
-                                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5))
-                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
                         }
-                        .buttonStyle(SubtlePressStyle())
+                        .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+                    }
+
+                    Spacer()
+
+                    Button("稍后") { deferred = true }.buttonStyle(.borderless)
+                        .disabled(submitting).help("收起卡片，任务会继续等待")
+                    Button(gate.kind == .permissionApproval ? "拒绝本次" : "拒绝") {
+                        AppleHaptics.impact()
+                        Task {
+                            await store.resolveGate(gate, status: .rejected, option: "Reject", comment: comment.isEmpty ? nil : comment)
+                        }
+                    }
+                    .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                    .disabled(submitting)
+
+                    if !gate.onlyRejection {
+                        Button(submitTitle) {
+                            AppleHaptics.commit()
+                            Task {
+                                await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment, answers: answers, form: gate.metadata?.mode == "form" ? form : nil)
+                            }
+                        }
+                        .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                        .disabled(submitting || !gate.acceptsForm(form) || questions.contains { answers[$0.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                     }
                 }
-            }
-
-            if gate.kind == .permissionApproval && gate.options == ["拒绝"] {
-                Text("引擎没有提供单次授权选项，仅可拒绝。")
-                    .font(.callout).foregroundStyle(Radix.amber11.color)
-            }
-
-            if commentOpen {
-                TextField("写下补充说明或修改意见…", text: $comment)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13))
-            }
-
-            HStack(spacing: 8) {
-                if gate.kind == .humanReview {
-                    Button {
-                        withAnimation(AppleMotion.micro) { commentOpen.toggle() }
-                    } label: {
-                        Text(commentOpen ? "收起备注" : "备注")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Radix.textSecondary.color)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .contentShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
-                }
-
-                Spacer()
-
-                Button("取消") {
-                    AppleHaptics.impact()
-                    Task {
-                        submitting = true
-                        await store.resolveGate(gate, status: .rejected, option: "Reject", comment: comment.isEmpty ? nil : comment)
-                        submitting = false
-                    }
-                }
-                .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                .disabled(submitting)
-
-                Button(submitTitle) {
-                    AppleHaptics.commit()
-                    Task {
-                        submitting = true
-                        await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment, answers: answers, form: gate.metadata?.mode == "form" ? form : nil)
-                        submitting = false
-                    }
-                }
-                .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                .disabled(submitting || questions.contains { answers[$0.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } || (gate.kind == .permissionApproval && gate.options == ["拒绝"]))
             }
         }
         .padding(14)
@@ -650,6 +709,7 @@ public struct ConfirmationCardView: View {
 
 public struct ResolvedGateRowView: View {
     public let gate: HumanGate
+    @State private var showingComment = false
     public init(gate: HumanGate) { self.gate = gate }
 
     public var body: some View {
@@ -657,11 +717,50 @@ public struct ResolvedGateRowView: View {
             Image(systemName: gate.status == .approved ? "checkmark" : "xmark")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(gate.status == .approved ? Radix.jade11.color : Radix.textSecondary.color)
-            Text("\(gate.status == .approved ? "已确认" : "已取消") · \(gate.title)")
+            Text("\(gate.decisionLabel) · \(gate.actionName)")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Radix.textSecondary.color)
+            if gate.kind == .humanReview, let comment = gate.decisionComment, !comment.isEmpty,
+               gate.metadata?.questions?.contains(where: { $0.isSecret == true }) != true {
+                Button("查看备注", systemImage: "text.bubble") { showingComment.toggle() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .popover(isPresented: $showingComment) {
+                        Text(comment).textSelection(.enabled).padding(12).frame(maxWidth: 320)
+                    }
+            }
         }
         .padding(.leading, 39)
         .padding(.vertical, 2)
+    }
+}
+
+extension HumanGate {
+    var onlyRejection: Bool { kind == .permissionApproval && options == ["拒绝"] }
+
+    var decisionLabel: String {
+        switch status {
+        case .pending: "待确认"
+        case .approved: kind == .permissionApproval ? "已允许" : "已确认"
+        case .rejected: "已拒绝"
+        case .revisionRequested: "已要求修改"
+        case .cancelled: "已取消"
+        }
+    }
+
+    var actionName: String {
+        guard kind == .permissionApproval, title.hasPrefix("允许 ") else { return title }
+        return String(title.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: "?？"))
+    }
+
+    func acceptsForm(_ text: String) -> Bool {
+        metadata?.mode != "form" || (try? JSONSerialization.jsonObject(with: Data(text.utf8))) is [String: Any]
+    }
+}
+
+enum TraceFailure {
+    static func summary(_ detail: String) -> String {
+        let lines = detail.split(whereSeparator: \.isNewline)
+        return lines.first(where: { $0.localizedCaseInsensitiveContains("error") || $0.contains("失败") })
+            .map(String.init) ?? lines.last.map(String.init) ?? "查看输出"
     }
 }

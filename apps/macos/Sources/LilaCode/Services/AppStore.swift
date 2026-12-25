@@ -101,6 +101,16 @@ struct ChatDraft: Equatable {
 public final class AppStore {
     // Connection & daemon state
     public var connected = false
+    var connecting = false
+    var roomLoading = false
+    var composerInsertion: String?
+    var composerFocus = UUID()
+    var quotaUpdated: Date?
+    var quotaError: String?
+    var agentError: String?
+    private var agentRequest = UUID()
+    private var quotaRequest = UUID()
+    var hasWorkspace: Bool { connected || activeProject != nil }
     private(set) var legacyCore = false
     var execution = ExecutionOptions() {
         didSet {
@@ -116,6 +126,7 @@ public final class AppStore {
     var currentRelay: RelayProgress? { activeRoomID.flatMap { relays[$0] } }
     public var bootNote = "正在连接本地 Go Core…"
     public var latestSeq: Int64 = 0
+    var coreVersion: String?
     public var toastMessage: String?
 
     // Layout & navigation
@@ -162,7 +173,10 @@ public final class AppStore {
             let member = latestBriefing.needsYou.first { $0.gate.id == gate.id }?.memberName
             return BriefingAttentionItem(gate: gate, projectID: project.id, projectName: project.name, memberName: member)
         }
-        return WorkspaceBriefing(needsYou: pending, working: latestBriefing.working,
+        let working = latestBriefing.working.filter { item in
+            !pending.contains { $0.gate.roomID == item.roomID && $0.gate.workerID == item.progress.workerID }
+        }
+        return WorkspaceBriefing(needsYou: pending, working: working,
                                  completed: latestBriefing.completed, updatedAt: latestBriefing.updatedAt)
     }
 
@@ -205,6 +219,22 @@ public final class AppStore {
     }
     private var readerRequestID = UUID()
     private var readerSource: DocumentSource?
+    private var readerOrigin: ProjectSettingsTab?
+    private var readerStack: [(DocumentSource, CGFloat)] = []
+    @ObservationIgnored var readerFraction: CGFloat = 0
+    var canGoBackInReader: Bool { !readerStack.isEmpty }
+    var readerIDELabel: String { readerWorkspaceFile == nil ? "打开项目" : "打开文件" }
+
+    func backFromDocument() async {
+        if let (previous, fraction) = readerStack.popLast() {
+            readerFraction = fraction
+            await loadDocument(previous, returning: true)
+        } else {
+            readerRequestID = UUID()
+            if let readerOrigin { openProjectSettings(tab: readerOrigin) }
+            else { rightPane = nil }
+        }
+    }
     var readerError: String?
     var readerLoading = false
     public var readerWorkspaceFile: ProjectFileResponse?
@@ -337,30 +367,47 @@ public final class AppStore {
     }
 
     public var inProgressCount: Int {
-        pendingRoomGates.count + (isBusy ? 1 : 0)
+        pendingRoomGates.count + (respondingMember == nil ? 0 : 1)
+    }
+
+    var respondingMember: String? {
+        guard let relay = currentRelay else { return nil }
+        return pendingRoomGates.contains { $0.workerID == relay.workerID } ? nil : relay.memberName
+    }
+
+    var progressLabel: String {
+        pendingRoomGates.isEmpty ? "进行中 \(inProgressCount)" : "待确认 \(pendingRoomGates.count)"
+    }
+
+    var resolvingGates: Set<String> = []
+
+    func revealGate(_ id: String) {
+        findBarOpen = false
+        highlightBlock("gate-" + id)
     }
 
     // MARK: - Lifecycle
 
     public func boot() {
+        guard !connecting else { return }
+        connecting = true
+        wsTask?.cancel()
         NSApp?.appearance = themeChoice.nsAppearance
         let token = CoreDaemon.authToken()
         let c = CoreClient(token: token)
         self.client = c
 
         Task {
+            defer { connecting = false }
             bootNote = "正在启动本地 lila-core…"
             let res = await CoreDaemon.ensureRunning(token: token)
             switch res {
             case .success:
-                connected = true
-                bootNote = "Core 在线"
                 await refreshAll()
-                startWebSocketLoop()
+                if connected { startWebSocketLoop() }
             case .failure(let err):
                 connected = false
                 bootNote = err.localizedDescription
-                showToast(err.localizedDescription)
             }
         }
     }
@@ -406,6 +453,7 @@ public final class AppStore {
 
             let (ws, health, allGates, latestBriefing, cfg) = try await (wsReq, healthReq, gatesReq, briefingReq, cfgReq)
             connected = true
+            coreVersion = health.version
             legacyCore = health.singleUseApproval != true || health.executionOptions != true
                 || health.idempotentSend != true || health.activeTasks == nil
             latestSeq = max(latestSeq, health.latestSeq)
@@ -442,6 +490,7 @@ public final class AppStore {
                 savedExecution[previous] = execution
             }
             if let previous = selectedProjectID { projectEdits[previous] = edits }
+            composerInsertion = nil
             selectedProjectID = projectID
             edits = projectEdits[projectID] ?? ProjectEdits()
             execution = activeRoomID.flatMap { savedExecution[$0] } ?? ExecutionOptions()
@@ -472,6 +521,10 @@ public final class AppStore {
         highlightedBlockID = nil
         readerRequestID = UUID()
         readerSource = nil
+        readerOrigin = nil
+        readerStack = []
+        readerFraction = 0
+        wideDocSheetOpen = false
         readerWorkspaceFile = nil
         readerArtifactName = nil
         readerArtifactVersion = nil
@@ -492,6 +545,8 @@ public final class AppStore {
         let requestID = UUID()
         let requestedAt = Date()
         roomLoadID = requestID
+        roomLoading = true
+        defer { if roomLoadID == requestID { roomLoading = false } }
         let roomID = project.chatID
         do {
             async let topics = try? client.threads(roomID: roomID)
@@ -594,7 +649,7 @@ public final class AppStore {
     }
 
     public func clearActiveWork() async {
-        guard let client, let roomID = activeRoomID else { return }
+        guard !isBusy, pendingRoomGates.isEmpty, let client, let roomID = activeRoomID else { return }
         do {
             let topic = execution.topic
             try await client.clearActiveWork(roomID: roomID, topic: topic)
@@ -631,19 +686,35 @@ public final class AppStore {
 
     public func refreshQuota(force: Bool) async {
         guard let client else { return }
+        let request = UUID()
+        quotaRequest = request
         quotaLoading = true
-        defer { quotaLoading = false }
-        if let snap = try? await client.quota(refresh: force) {
+        let snap = try? await client.quota(refresh: force)
+        guard request == quotaRequest else { return }
+        quotaLoading = false
+        if let snap {
             quota = snap
+            quotaUpdated = Date()
+            quotaError = nil
+        } else {
+            quotaError = quota == nil ? "无法获取额度" : "刷新失败，显示上次结果"
         }
     }
 
     public func refreshLocalAgents(force: Bool) async {
         guard let client else { return }
+        let request = UUID()
+        agentRequest = request
         localAgentsLoading = true
-        defer { localAgentsLoading = false }
-        if let list = try? await client.localAgents(refresh: force) {
+        defer { if agentRequest == request { localAgentsLoading = false } }
+        do {
+            let list = try await client.localAgents(refresh: force)
+            guard agentRequest == request else { return }
             localAgents = list
+            agentError = nil
+        } catch {
+            guard agentRequest == request else { return }
+            agentError = "引擎检测失败 · \(error.localizedDescription)"
         }
     }
 
@@ -651,27 +722,35 @@ public final class AppStore {
 
     public func pickAndAddProject() {
         guard let path = CoreDaemon.pickFolder() else { return }
-        Task { await addProject(name: nil, rootPath: path, createIfMissing: false) }
+        Task {
+            if let failure = await addProject(name: nil, rootPath: path, createIfMissing: false) {
+                showToast(failure)
+            }
+        }
     }
 
-    public func addProject(name: String?, rootPath: String?, createIfMissing: Bool) async {
-        guard let client else { return }
+    @discardableResult
+    public func addProject(name: String?, rootPath: String?, createIfMissing: Bool) async -> String? {
+        guard let client else { return "本地服务未连接" }
         do {
             let proj = try await client.addProject(name: name, rootPath: rootPath, createIfMissing: createIfMissing)
             await refreshAll()
             await selectProject(proj.id)
+            return nil
         } catch {
-            showToast(error.localizedDescription)
+            return error.localizedDescription
         }
     }
 
-    public func renameProject(_ project: Project, to newName: String) async {
-        guard let client else { return }
+    @discardableResult
+    public func renameProject(_ project: Project, to newName: String) async -> String? {
+        guard let client else { return "本地服务未连接" }
         do {
             _ = try await client.renameProject(id: project.id, name: newName)
             await refreshAll()
+            return nil
         } catch {
-            showToast(error.localizedDescription)
+            return error.localizedDescription
         }
     }
 
@@ -693,12 +772,26 @@ public final class AppStore {
 
     func messageImage(_ source: MessageImageSource, expanded: Bool = false) async -> CGImage? {
         if !expanded, let cached = imageThumbnails.object(forKey: source.cacheKey) { return cached }
-        guard let image = try? await source.decode(client: client, maxPixelSize: expanded ? 2560 : 640),
+        guard let image = try? await source.decode(client: client, maxPixelSize: expanded ? 8192 : 640),
               !Task.isCancelled else { return nil }
         if !expanded {
             imageThumbnails.setObject(image, forKey: source.cacheKey, cost: image.bytesPerRow * image.height)
         }
         return image
+    }
+
+    func saveAttachment(name: String, id: UUID) async {
+        guard let client else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (name as NSString).lastPathComponent
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try await client.attachmentData(id: id)
+            try data.write(to: url, options: .atomic)
+            showToast("已保存 " + url.lastPathComponent)
+        } catch {
+            showToast("保存失败 · " + error.localizedDescription)
+        }
     }
 
     func pickAttachments() {
@@ -827,20 +920,36 @@ public final class AppStore {
     }
 
     var steeringConflict: String? {
+        if !pendingRoomGates.isEmpty && respondingMember == nil { return "请先处理待确认事项" }
         if let stage = currentRelay?.stage, !stage.isEmpty { return "任务进行中，结束后可继续发送" }
         guard let running = runningMemberName,
-              let target = members.first(where: { draftText.localizedCaseInsensitiveContains("@\($0.name)") }),
+              let target = members.first(where: { ComposerMention.contains($0.name, in: draftText) }),
               running != target.name else { return nil }
         return "\(running) 运行中，结束后再发给 \(target.name)"
     }
 
+    func showCompletion(_ item: BriefingCompletedItem) async {
+        await selectProject(item.projectID)
+        guard item.roomID == activeRoomID, item.id.hasPrefix("done-"),
+              let end = Int64(item.id.dropFirst(5)) else { return }
+        while hasOlderMessages && activeRoomID == item.roomID &&
+                !transcript.contains(where: { $0.seq < end && ($0.role == "user" || ($0.author == item.memberName && !$0.isThought && $0.role == "assistant")) }) {
+            let old = oldestLoadedSeq
+            await loadOlderMessages()
+            if oldestLoadedSeq == old { break }
+        }
+        guard item.roomID == activeRoomID else { return }
+        let turn = transcript.reversed().drop(while: { $0.seq >= end }).prefix(while: { $0.role != "user" })
+        if let entry = turn.first(where: { $0.author == item.memberName && $0.role == "assistant" && !$0.isThought }) {
+            revealMessage(entry.id)
+        } else {
+            showToast("未找到对应回复，已打开项目")
+        }
+    }
+
     func inferTargetMember(from text: String) -> String {
-        let lower = text.lowercased()
-        for member in members {
-            let needle = "@\(member.name.lowercased())"
-            if lower.contains(needle) {
-                return member.name
-            }
+        if let member = members.first(where: { ComposerMention.contains($0.name, in: text) }) {
+            return member.name
         }
         return execution.member
     }
@@ -946,6 +1055,7 @@ public final class AppStore {
         }
     }
 
+    @discardableResult
     public func updateAppSettings(
         agyBin: String? = nil,
         codexBin: String? = nil,
@@ -953,8 +1063,8 @@ public final class AppStore {
         asanaEnabled: Bool? = nil,
         asanaWorkspace: String? = nil,
         githubEnabled: Bool? = nil
-    ) async {
-        guard let client else { return }
+    ) async -> String? {
+        guard let client else { return "本地服务未连接" }
         do {
             appSettings = try await client.updateAppSettings(
                 agyBin: agyBin,
@@ -964,18 +1074,21 @@ public final class AppStore {
                 asanaWorkspace: asanaWorkspace,
                 githubEnabled: githubEnabled
             )
-            showToast("设置已保存")
             if agyBin != nil || codexBin != nil {
                 await refreshLocalAgents(force: true)
                 await refreshQuota(force: true)
             }
+            return nil
         } catch {
-            showToast(error.localizedDescription)
+            return error.localizedDescription
         }
     }
 
     public func resolveGate(_ gate: HumanGate, status: GateStatus, option: String, comment: String? = nil, answers: [String: String] = [:], form: String? = nil) async {
-        guard let client else { return }
+        guard let client, gate.status == .pending,
+              gates.contains(where: { $0.id == gate.id && $0.version == gate.version && $0.status == .pending }),
+              resolvingGates.insert(gate.id).inserted else { return }
+        defer { resolvingGates.remove(gate.id) }
         do {
             if gate.kind == .permissionApproval {
                 let health = try await client.health()
@@ -986,7 +1099,7 @@ public final class AppStore {
             }
             let resolved = try await client.resolveGate(gate: gate, status: status, option: option, comment: comment, answers: answers, form: form)
             mergeGates([resolved])
-            showToast(status == .approved ? "已确认并继续" : "已取消")
+            showToast(resolved.decisionLabel)
             await refreshAll()
         } catch {
             showToast(error.localizedDescription)
@@ -1044,9 +1157,10 @@ public final class AppStore {
         }
     }
 
-    public func searchWorkspace(_ query: String) async -> [WorkspaceSearchHit] {
-        guard let client, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        return (try? await client.search(query)) ?? []
+    public func searchWorkspace(_ query: String) async throws -> [WorkspaceSearchHit] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        guard let client else { throw CoreClientError(message: "本地服务未连接") }
+        return try await client.search(query)
     }
 
     // MARK: - Right Pane & Clickable .md Links
@@ -1080,8 +1194,24 @@ public final class AppStore {
         if let readerSource { await loadDocument(readerSource) }
     }
 
-    private func loadDocument(_ source: DocumentSource) async {
+    private func loadDocument(_ source: DocumentSource, returning: Bool = false) async {
         guard let client, let project = activeProject else { return }
+        if rightPane != .document {
+            readerOrigin = rightPane == .settings ? projectSettingsTab : nil
+            readerStack = []
+            readerFraction = 0
+        } else if !returning, let previous = readerSource, previous != source {
+            let sameDocument: Bool
+            if case .artifact(let first, _) = previous, case .artifact(let next, _) = source {
+                sameDocument = first == next
+            } else {
+                sameDocument = false
+            }
+            if !sameDocument {
+                readerStack.append((previous, readerFraction))
+                readerFraction = 0
+            }
+        }
         let id = UUID()
         readerRequestID = id
         readerSource = source
@@ -1167,11 +1297,12 @@ public final class AppStore {
                 let wsURL = client.webSocketURL(afterSeq: latestSeq)
                 let task = URLSession.shared.webSocketTask(with: wsURL)
                 task.resume()
-                connected = true
 
                 while !Task.isCancelled {
                     do {
                         let msg = try await task.receive()
+                        guard !Task.isCancelled else { break }
+                        connected = true
                         if case .string(let text) = msg,
                            let data = text.data(using: .utf8),
                            let frame = try? JSONDecoder().decode(EventFrame.self, from: data) {
@@ -1182,8 +1313,11 @@ public final class AppStore {
                     }
                 }
                 task.cancel(with: .goingAway, reason: nil)
+                guard !Task.isCancelled else { break }
                 connected = false
+                bootNote = "实时连接已断开，正在重连"
                 try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { await refreshAll() }
             }
         }
     }

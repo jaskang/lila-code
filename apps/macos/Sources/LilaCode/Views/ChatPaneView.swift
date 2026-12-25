@@ -11,11 +11,17 @@ public struct ChatPaneView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var findFocused: Bool
+    @State private var compactHeader = false
+    @State private var readingPosition = ScrollPosition()
+    @State private var offsetY: CGFloat = 0
+    @State private var previousOffset: CGFloat?
+    @State private var firstVisibleID: String?
+    @State private var previousBlock: String?
+    @State private var originalFirst: String?
     @State private var matchIndex = 0
     @State private var membersPopoverOpen = false
     @State private var progressPopoverOpen = false
     @State private var activeWorkPopoverOpen = false
-    @State private var lilaBriefingExpanded: Bool? = nil
     @State private var pinnedToBottom = true
     @State private var scrolledFromTop = false
     @State private var showScrollToBottomButton = false
@@ -27,7 +33,7 @@ public struct ChatPaneView: View {
     public var body: some View {
         @Bindable var bindableStore = store
         let blocks = store.groupedBlocks
-        let replying = store.runningMemberName
+        let replying = store.respondingMember
         let lastIsRunning = replying.map { lastBlockIsAssistant(blocks: blocks, author: $0) } ?? false
         let matches = matchingIDs(blocks)
         let match = matches.indices.contains(matchIndex) ? matches[matchIndex] : matches.first
@@ -35,7 +41,7 @@ public struct ChatPaneView: View {
 
         VStack(spacing: 0) {
             // Quiet 46pt single header
-            HStack(spacing: 10) {
+            HStack(spacing: compactHeader ? 4 : 10) {
                 if !store.sidebarOpen {
                     Button {
                         withAnimation(AppleMotion.panel) {
@@ -65,8 +71,8 @@ public struct ChatPaneView: View {
                         progressPopoverOpen.toggle()
                     } label: {
                         HStack(spacing: 5) {
-                            Circle().fill(Radix.blue9.color).frame(width: 6, height: 6)
-                            Text("进行中 \(store.inProgressCount)")
+                            Circle().fill(store.pendingRoomGates.isEmpty ? Radix.blue9.color : Radix.amber9.color).frame(width: 6, height: 6)
+                            Text(store.progressLabel).fixedSize()
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Radix.textSecondary.color)
                                 .contentTransition(.numericText())
@@ -94,15 +100,18 @@ public struct ChatPaneView: View {
                         activeWorkPopoverOpen.toggle()
                     } label: {
                         HStack(spacing: 5) {
-                            if failed > 0 {
+                            if compactHeader {
+                                Image(systemName: failed > 0 ? "exclamationmark.circle" : "checklist")
+                                    .foregroundStyle(failed > 0 ? Radix.red11.color : Radix.textSecondary.color)
+                            } else if failed > 0 {
                                 Text("! \(failed)")
                                     .foregroundStyle(Radix.red11.color)
                             }
-                            if verified > 0 {
+                            if !compactHeader && verified > 0 {
                                 Text("✓ \(verified)")
                                     .foregroundStyle(Radix.jade11.color)
                             }
-                            if unknown > 0 {
+                            if !compactHeader && unknown > 0 {
                                 Text("?")
                                     .foregroundStyle(Radix.amber11.color)
                             }
@@ -118,7 +127,9 @@ public struct ChatPaneView: View {
                         )
                     }
                     .buttonStyle(SubtlePressStyle())
-                    .help("查看当前任务态与交付验证回执")
+                    .fixedSize()
+                    .accessibilityLabel("查看验证回执，\(failed) 项失败，\(verified) 项通过，\(unknown) 项待验证")
+                    .help("查看当前任务与验证回执")
                     .popover(isPresented: $activeWorkPopoverOpen, arrowEdge: .bottom) {
                         ActiveWorkPopoverContent(work: aw)
                             .environment(store)
@@ -133,12 +144,16 @@ public struct ChatPaneView: View {
                         membersPopoverOpen.toggle()
                     } label: {
                         HStack(spacing: 8) {
-                            HStack(spacing: -5) {
-                                let visible = store.activeProject?.overview == true
-                                    ? Array(store.members.filter { $0.lead }.prefix(1))
-                                    : Array(store.members.prefix(3))
-                                ForEach(visible) { m in
-                                    MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 22)
+                            if compactHeader {
+                                Image(systemName: "person.2").frame(width: 20)
+                            } else {
+                                HStack(spacing: -5) {
+                                    let visible = store.activeProject?.overview == true
+                                        ? Array(store.members.filter { $0.lead }.prefix(1))
+                                        : Array(store.members.prefix(3))
+                                    ForEach(visible) { m in
+                                        MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 22)
+                                    }
                                 }
                             }
                         }
@@ -147,6 +162,7 @@ public struct ChatPaneView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(QuietChromeButtonStyle(isActive: membersPopoverOpen))
+                    .accessibilityLabel("查看成员与点名")
                     .popover(isPresented: $membersPopoverOpen, arrowEdge: .bottom) {
                         MembersPopover()
                             .environment(store)
@@ -170,6 +186,7 @@ public struct ChatPaneView: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 42)
+            .onGeometryChange(for: Bool.self) { $0.size.width < 540 } action: { compactHeader = $0 }
             .background(Radix.paneBackground.color)
             .overlay(alignment: .bottom) {
                 Rectangle()
@@ -181,13 +198,13 @@ public struct ChatPaneView: View {
             .zIndex(2)
 
             // Disconnected banner
-            if !store.connected {
+            if !store.connected && store.activeProject != nil {
                 HStack {
-                    Text("本地 Go Core 未连接：\(store.bootNote)")
+                    Text(store.connecting ? "正在连接…" : "实时连接已断开 · 正在显示上次的内容").help(store.bootNote)
                         .font(.system(size: 12))
                         .foregroundStyle(Radix.amber11.color)
                     Spacer()
-                    Button("重新连接") { store.boot() }
+                    Button("重新连接") { store.boot() }.disabled(store.connecting)
                         .buttonStyle(SecondaryActionButtonStyle(compact: true))
                 }
                 .padding(.horizontal, 16)
@@ -226,9 +243,9 @@ public struct ChatPaneView: View {
                         .onExitCommand { store.findBarOpen = false }
                         .onSubmit { if !matches.isEmpty { matchIndex = (matchIndex + 1) % matches.count } }
                     if !store.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(matches.isEmpty ? "未找到消息" : "\(min(matchIndex + 1, matches.count))/\(matches.count)")
+                        Text(store.loadingOlderMessages ? "查找中…" : matches.isEmpty ? "未找到消息" : "\(min(matchIndex + 1, matches.count))/\(matches.count) 条")
                             .font(.caption).monospacedDigit().fixedSize()
-                        if !matches.isEmpty {
+                        if matches.count > 1 {
                             Button("上一条", systemImage: "chevron.up") {
                                 matchIndex = (matchIndex + matches.count - 1) % matches.count
                             }.labelStyle(.iconOnly).buttonStyle(.plain)
@@ -257,79 +274,26 @@ public struct ChatPaneView: View {
             // Persistent, collapsible cross-project briefing bar at the top of Lila room
             // (so it stays immediately visible even when Lila already has chat history!)
             if store.activeProject?.overview == true && !blocks.isEmpty {
-                let needsCount = store.briefing.needsYou.count
-                let workingCount = store.briefing.working.count
-                let completedCount = store.briefing.completed.count
-                let expanded = lilaBriefingExpanded ?? (needsCount > 0)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Button {
-                        withAnimation(AppleMotion.micro) {
-                            lilaBriefingExpanded = !expanded
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if needsCount > 0 {
-                                Circle()
-                                    .fill(Radix.amber9.color)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text("需要你决定 \(needsCount)")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Radix.amber11.color)
-                            } else if workingCount > 0 {
-                                AmbientThinkingDots()
-                                Text("\(workingCount) 个项目正在执行")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Radix.textPrimary.color)
-                            } else {
-                                Circle()
-                                    .fill(Radix.jade9.color)
-                                    .frame(width: 6, height: 6)
-                                Text("跨项目简报 · 全部运行平稳")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Radix.textSecondary.color)
-                            }
-
-                            if completedCount > 0 && needsCount == 0 {
-                                Text("· 最近完成 \(completedCount) 项")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Radix.textSecondary.color)
-                            }
-
-                            Spacer()
-
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Radix.textSecondary.color)
-                                .rotationEffect(.degrees(expanded ? 90 : 0))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if expanded {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LilaBriefingView()
-                                .frame(maxWidth: 760, alignment: .leading)
-                                .padding(.horizontal, 24)
-                                .padding(.top, 8)
-                                .padding(.bottom, 12)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .frame(maxHeight: 340)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-                .background(Radix.panelBackground.color)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
-                }
+                BriefingBar()
             }
 
             // Keep the composer mounted while searching or loading a room.
-            if store.activeProject == nil {
+            if !store.hasWorkspace {
+                VStack(spacing: 14) {
+                    if store.connecting {
+                        ProgressView().controlSize(.small)
+                        Text("正在连接本地服务…")
+                    } else {
+                        Image(systemName: "externaldrive.badge.exclamationmark").font(.largeTitle)
+                        Text("暂时无法读取项目").font(.title3.weight(.semibold))
+                        Text("本地服务未连接，请重新连接后查看项目。").foregroundStyle(.secondary)
+                        Button("重新连接") { store.boot() }.buttonStyle(PrimaryActionButtonStyle(compact: true))
+                        DisclosureGroup("连接详情") {
+                            Text(store.bootNote).textSelection(.enabled).padding(6)
+                        }.font(.callout).frame(maxWidth: 350)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.activeProject == nil {
                 VStack(spacing: 14) {
                     Text("开始一个项目群聊")
                         .font(.system(size: 18, weight: .semibold))
@@ -376,11 +340,6 @@ public struct ChatPaneView: View {
                             LazyVStack(alignment: .leading, spacing: 12) {
                                 if store.activeProject?.overview == true && blocks.isEmpty {
                                     LilaBriefingView()
-                                } else if blocks.isEmpty && store.activeRoomGates.isEmpty && !store.isBusy && store.roomLoadError == nil {
-                                    Text(store.activeProject?.name ?? "")
-                                        .font(.title3.weight(.semibold)).lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                        .frame(maxWidth: .infinity).padding(.vertical, 56)
                                 }
 
                                 if store.hasOlderMessages {
@@ -425,10 +384,12 @@ public struct ChatPaneView: View {
                                         isLast: idx == blocks.count - 1,
                                         isRunning: lastIsRunning && idx == blocks.count - 1
                                     )
+                                    .environment(\.chatSearch, highlighted == block.id && store.findBarOpen
+                                                 ? store.findQuery.trimmingCharacters(in: .whitespacesAndNewlines) : "")
                                     .background {
                                         if highlighted == block.id {
                                             RoundedRectangle(cornerRadius: 8)
-                                                .fill(Radix.blue3.color).padding(-5)
+                                                .fill(Radix.blue3.color.opacity(store.findBarOpen ? 0.28 : 1)).padding(-5)
                                         }
                                     }
                                     .id(block.id)
@@ -439,11 +400,14 @@ public struct ChatPaneView: View {
                                     PendingReplyRow(memberName: replying)
                                 }
 
-                                let briefingGateIDs = store.activeProject?.overview == true
+                                let briefingGateIDs = blocks.isEmpty && store.activeProject?.overview == true
                                     ? Set(store.briefing.needsYou.map(\.gate.id))
                                     : Set<String>()
                                 ForEach(store.pendingRoomGates.filter { !briefingGateIDs.contains($0.id) }) { g in
                                     ConfirmationCardView(gate: g)
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(
+                                            highlighted == "gate-" + g.id ? Color.accentColor : Color.clear, lineWidth: 2))
+                                        .id("gate-" + g.id)
                                 }
 
                                 // Dynamic clearance matching floating composer so the latest message rests cleanly above it
@@ -451,6 +415,7 @@ public struct ChatPaneView: View {
                                     .frame(height: max(84, composerHeight + 6))
                                     .id("bottom-anchor")
                             }
+                            .scrollTargetLayout()
                             .frame(maxWidth: 760)
                             .padding(.horizontal, 24)
                             .padding(.top, 20)
@@ -459,6 +424,24 @@ public struct ChatPaneView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .scrollBounceBehavior(.always, axes: .vertical)
+                        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.05) { ids in
+                            firstVisibleID = ids.first
+                        }
+                        .scrollPosition($readingPosition)
+                        .onChange(of: store.findBarOpen) { _, visible in
+                            if visible {
+                                previousOffset = offsetY
+                                previousBlock = firstVisibleID
+                                originalFirst = blocks.first?.id
+                            } else if let previousOffset, store.highlightedBlockID == nil {
+                                if originalFirst != blocks.first?.id, let previousBlock {
+                                    proxy.scrollTo(previousBlock, anchor: .top)
+                                } else {
+                                    readingPosition.scrollTo(y: previousOffset)
+                                }
+                                self.previousOffset = nil
+                            }
+                        }
                         .defaultScrollAnchor(.bottom)
                         .defaultScrollAnchor(.top, for: .alignment)
                         .onChange(of: highlighted, initial: true) { _, target in
@@ -481,6 +464,7 @@ public struct ChatPaneView: View {
                                 offsetY: floor(geo.contentOffset.y)
                             )
                         } action: { oldValue, newValue in
+                            offsetY = newValue.offsetY
                             scrolledFromTop = newValue.offsetY > 4
                             let widthChanged = abs(newValue.visibleWidth - oldValue.visibleWidth) >= 1
                             let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
@@ -535,6 +519,7 @@ public struct ChatPaneView: View {
                             }
                         }
                         .onChange(of: store.selectedProjectID) { _, _ in
+                            previousOffset = nil
                             pinnedToBottom = true
                             showScrollToBottomButton = false
                             scrollToBottom(proxy, animated: false)
@@ -590,7 +575,17 @@ public struct ChatPaneView: View {
                         }
 
                         // Floating PromptInput hovering cleanly above the full-height scroll view
-                        RichComposerView()
+                        VStack(spacing: 6) {
+                            if blocks.isEmpty && store.activeProject?.overview == false && store.activeRoomGates.isEmpty
+                                && !store.roomLoading && !store.isBusy && store.roomLoadError == nil && store.draftText.isEmpty
+                                && store.draft.files.isEmpty && store.draftQuote == nil && store.connected {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { suggestions }.fixedSize()
+                                    VStack { suggestions }
+                                }
+                            }
+                            RichComposerView()
+                        }
                             .onGeometryChange(for: CGFloat.self) { proxy in
                                 floor(proxy.size.height)
                             } action: { h in
@@ -628,6 +623,16 @@ public struct ChatPaneView: View {
         return b.author.caseInsensitiveCompare(author) == .orderedSame
     }
 
+    @ViewBuilder private var suggestions: some View {
+        ForEach(["梳理这个项目", "@Codex 检查当前改动"], id: \.self) { prompt in
+            Button(prompt) {
+                guard store.draftText.isEmpty else { return }
+                store.draftText = prompt
+                store.composerFocus = UUID()
+            }.buttonStyle(.bordered).controlSize(.small)
+        }
+    }
+
     private func matchingIDs(_ blocks: [ChatBlock]) -> [String] {
         let q = store.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard store.findBarOpen, !q.isEmpty else { return [] }
@@ -644,6 +649,7 @@ public struct ChatPaneView: View {
 }
 
 private struct MembersPopover: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -653,7 +659,7 @@ private struct MembersPopover: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Radix.textPrimary.color)
                 Spacer()
-                Text("输入 @ 指定")
+                Text("选择以点名")
                     .font(.system(size: 11))
                     .foregroundStyle(Radix.textSecondary.color)
             }
@@ -663,29 +669,31 @@ private struct MembersPopover: View {
                 let configured = store.localAgents.first { $0.runtime == preferred }
                 let engine = m.lead && configured?.available != true ? store.localAgents.first { $0.available } : configured
                 let ready = engine?.available == true
-                HStack(spacing: 10) {
-                    MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 24)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(m.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Radix.textPrimary.color)
-                            Text(m.roleLabel)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Radix.textSecondary.color)
+                Button {
+                    store.composerInsertion = "@" + m.name
+                    dismiss()
+                } label: {
+                    HStack(spacing: 10) {
+                        MemberAvatar(name: m.name, colorHint: m.avatarColor, size: 24)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(m.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Radix.textPrimary.color)
+                                Text(m.roleLabel)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Radix.textSecondary.color)
+                            }
+                            let permission = m.maxAccess == .readOnly ? "只读" : "工作区可写"
+                            let runtime = engine?.displayName ?? preferred.rawValue
+                            Text(runtime == m.name ? permission : "\(runtime) · \(permission)").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("\(engine?.displayName ?? preferred.rawValue) · \(engine?.readiness ?? "未检测")")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ready ? Radix.textSecondary.color : Radix.amber11.color)
-                        Text(m.maxAccess == .readOnly ? "只读 · 方案与文档" : "工作区可写")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Radix.textSecondary.color)
-                    }
-                    Spacer()
-                    Circle()
-                        .fill(store.runningMemberName == m.name ? Radix.blue9.color : (ready ? Radix.jade9.color : Radix.gray10.color))
-                        .frame(width: 7, height: 7)
-                }
+                        Spacer()
+                        let busy = store.runningMemberName == m.name
+                        Text(busy ? (store.respondingMember == nil ? "待确认" : "回复中") : ready ? "就绪" : "不可用")
+                            .font(.caption).foregroundStyle(busy ? Radix.blue11.color : ready ? Radix.textSecondary.color : Radix.amber11.color)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
 
             Divider()
@@ -716,32 +724,59 @@ private struct MembersPopover: View {
 }
 
 private struct InProgressPopover: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("当前进行中")
+            Text("当前任务")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Radix.textPrimary.color)
-            if let running = store.runningMemberName {
+            if let running = store.respondingMember {
                 HStack(spacing: 8) {
                     Circle().fill(Radix.blue9.color).frame(width: 6, height: 6)
-                    Text("\(running) 正在处理请求")
+                    Text(running + " · " + (store.currentRelay?.stage?.isEmpty == false ? store.currentRelay?.stage ?? "" : "正在处理请求"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(Radix.textPrimary.color)
                 }
             }
             ForEach(store.pendingRoomGates) { g in
-                HStack(spacing: 8) {
-                    Circle().fill(Radix.amber9.color).frame(width: 6, height: 6)
-                    Text(g.title)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Radix.textPrimary.color)
-                        .lineLimit(1)
-                }
+                Button {
+                    dismiss()
+                    store.revealGate(g.id)
+                } label: {
+                    Label(g.title, systemImage: "arrow.right.circle")
+                        .font(.callout).lineLimit(2).foregroundStyle(Radix.amber11.color)
+                }.buttonStyle(.plain).help("定位待确认卡片")
             }
         }
         .padding(14)
-        .frame(width: 248)
+        .frame(width: 280)
+    }
+}
+
+private struct BriefingBar: View {
+    @Environment(AppStore.self) private var store
+    @State private var open = false
+    var body: some View {
+        let b = store.briefing
+        let waiting = b.needsYou.count
+        let summary = [waiting > 0 ? "\(waiting) 件待决定" : nil,
+                       b.working.isEmpty ? nil : "\(b.working.count) 项运行中",
+                       waiting == 0 && b.working.isEmpty ? "跨项目简报 · 最近结果 \(b.completed.count)" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        Button { open.toggle() } label: {
+            HStack {
+                Image(systemName: waiting > 0 ? "bell.badge" : "list.bullet")
+                Text(summary).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.down")
+            }.font(.callout).foregroundStyle(waiting > 0 ? Radix.amber11.color : Radix.textSecondary.color)
+                .padding(.horizontal, 16).padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain).background(Radix.panelBackground.color)
+        .popover(isPresented: $open) {
+            ScrollView { LilaBriefingView().padding(18) }.frame(width: 550, height: 365)
+                .onChange(of: store.selectedProjectID) { open = false }
+        }
     }
 }

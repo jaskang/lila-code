@@ -3,6 +3,7 @@ import SwiftUI
 /// Compact verifiable delivery receipt & Active Work detail view shared between
 /// the Chat header popover and Project Settings (`记忆` tab).
 public struct ActiveWorkDetailBody: View {
+    @Environment(AppStore.self) private var store
     public let work: ActiveWorkState
 
     public init(work: ActiveWorkState) {
@@ -40,10 +41,12 @@ public struct ActiveWorkDetailBody: View {
 
             if let receipts = work.receipts, !receipts.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("验证回执")
+                    let failed = receipts.filter { $0.status == .failed }
+                    let pending = receipts.filter { $0.status == .unknown }.count
+                    Text("\(receipts.count) 项验证 · \(failed.count) 项失败" + (pending == 0 ? "" : " · \(pending) 项待验证"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Radix.textSecondary.color)
-                    ForEach(Array(receipts.enumerated()), id: \.offset) { _, receipt in
+                    ForEach(Array((failed + receipts.filter { $0.status != .failed }).enumerated()), id: \.offset) { _, receipt in
                         HStack(alignment: .top, spacing: 7) {
                             receiptBadge(for: receipt.status)
                                 .frame(width: 14, alignment: .center)
@@ -53,10 +56,15 @@ public struct ActiveWorkDetailBody: View {
                                     .foregroundStyle(receipt.status == .failed ? Radix.red11.color : Radix.textPrimary.color)
                                     .fixedSize(horizontal: false, vertical: true)
                                 if let detail = receipt.detail, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(Radix.textSecondary.color)
-                                        .lineLimit(2)
+                                    if let entry = store.transcript.last(where: { $0.toolCallID == detail }) {
+                                        Button("查看原始步骤") { store.revealMessage(entry.id) }.buttonStyle(.link)
+                                        if receipt.status == .failed, let output = entry.toolDetail {
+                                            Text(output).lineLimit(2).textSelection(.enabled)
+                                        }
+                                    }
+                                    DisclosureGroup("技术详情") {
+                                        Text(detail).font(.caption.monospaced()).textSelection(.enabled)
+                                    }.font(.caption)
                                 }
                             }
                         }
@@ -122,7 +130,7 @@ public struct ActiveWorkPopoverContent: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("当前任务态与交付回执")
+                Text("当前任务")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Radix.textPrimary.color)
                 Spacer()
@@ -132,6 +140,7 @@ public struct ActiveWorkPopoverContent: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Radix.textSecondary.color)
                 .buttonStyle(.plain)
+                .disabled(store.isBusy || !store.pendingRoomGates.isEmpty)
             }
 
             Divider()

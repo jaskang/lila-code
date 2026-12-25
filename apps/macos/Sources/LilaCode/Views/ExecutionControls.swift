@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ExecutionControls: View {
     @Environment(AppStore.self) private var store
+    var compact = false
     @State private var presented = false
     private var target: String { store.inferTargetMember(from: store.draftText) }
     private var selected: ExecutionOptions { store.execution.forMember(target) }
@@ -16,7 +17,11 @@ struct ExecutionControls: View {
 
     var body: some View {
         Button { presented.toggle() } label: {
-            Label(summary, systemImage: "slider.horizontal.3")
+            HStack(spacing: 5) {
+                Image(systemName: "slider.horizontal.3")
+                if !compact { Text(summary).frame(maxWidth: 164, alignment: .leading) }
+            }
+                .accessibilityElement(children: .ignore).accessibilityLabel("执行选项 " + summary)
                 .font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(Radix.textSecondary.color)
                 .padding(.horizontal, 6).frame(height: 26)
@@ -39,7 +44,7 @@ private struct ExecutionPanel: View {
     @State private var loading = false
     @State private var failure: String?
     @State private var newTopic = ""
-    @State private var confirmTree = false
+    @State private var advanced = false
 
     private var selected: ExecutionOptions { store.execution.forMember(target) }
     private var agent: LocalAgentStatus? { store.localAgents.first { $0.runtime == selected.runtime } }
@@ -57,6 +62,13 @@ private struct ExecutionPanel: View {
                 Text("执行选项").font(.headline)
                 Spacer()
                 Button("完成") { presented = false }.keyboardShortcut(.defaultAction)
+            }
+            if let running = store.runningMemberName {
+                Text("\(running) \(store.respondingMember == nil ? "等待确认" : "正在执行") · 结束后可修改")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if selected.workflow.isEmpty {
+                Text("本次由 \(target) 回复" + (target == store.execution.member ? "" : " · 已点名"))
+                    .font(.callout)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -79,31 +91,25 @@ private struct ExecutionPanel: View {
                                  : "Codex 与 Antigravity 并行只读分析，Lila 汇总。会使用两个引擎的额度。")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
+                        Divider()
+                        Text("本项目默认设置").font(.caption).foregroundStyle(.secondary)
                         modelOptions
                         Divider()
-                        contextOptions
-                    }.disabled(store.isBusy)
-                    if store.activeProject?.isGitRepo == true {
-                        Button("从 HEAD 新建独立工作树…") { confirmTree = true }
-                            .confirmationDialog("创建独立项目和 Git 分支？", isPresented: $confirmTree) {
-                                Button("创建并打开") {
-                                    presented = false
-                                    Task { await store.createWorktree() }
+                        DisclosureGroup("话题与工具", isExpanded: $advanced) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                contextOptions
+                                if selected.runtime == .codex && selected.workflow.isEmpty {
+                                    Divider()
+                                    tools
                                 }
-                            } message: {
-                                Text("以最近一次提交为起点，不带入未提交修改。原项目可继续运行，两个工作区的结果需要自行合并。")
-                            }
-                    }
-                    if selected.runtime == .codex && selected.workflow.isEmpty {
-                        Divider()
-                        tools.disabled(store.isBusy)
-                    }
+                            }.padding(.top, 8)
+                        }
+                    }.disabled(store.isBusy)
                 }
                 .padding(.trailing, 8)
             }
-            if store.isBusy { Text("当前任务结束后可更改设置").foregroundStyle(.secondary) }
         }
-        .padding(16).frame(width: 365, height: 440)
+        .padding(16).frame(width: 365, height: advanced ? 440 : 328)
     }
 
     @ViewBuilder private var modelOptions: some View {
@@ -112,7 +118,6 @@ private struct ExecutionPanel: View {
             Picker("默认成员", selection: $state.execution.member) {
                 ForEach(store.members) { member in Text(member.name).tag(member.name) }
             }
-            if target != store.execution.member { Text("本次点名优先 · \(target)").font(.caption) }
         }
         if target == "Lila" && selected.workflow.isEmpty {
             Picker("Lila 引擎", selection: Binding(get: { selected.runtime }, set: { store.execution.select($0) })) {

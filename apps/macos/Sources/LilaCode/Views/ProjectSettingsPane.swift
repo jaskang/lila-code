@@ -4,6 +4,7 @@ import SwiftUI
 /// 3 tabs (`记忆` / `群规` / `通用`) with matchedGeometryEffect sliding indicator and zero flicker!
 public struct ProjectSettingsPane: View {
     @Environment(AppStore.self) private var store
+    @State private var confirmTree = false
     @Namespace private var tabNamespace
 
     private static let defaultMemory = """
@@ -111,13 +112,13 @@ public struct ProjectSettingsPane: View {
         if let aw = store.activeWork, aw.hasContent {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("当前任务态 · Active Work")
+                    Text("当前任务")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Radix.textSecondary.color)
                     Spacer()
                     Button("清除") {
                         Task { await store.clearActiveWork() }
-                    }
+                    }.disabled(store.isBusy || !store.pendingRoomGates.isEmpty)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Radix.textSecondary.color)
                     .buttonStyle(.plain)
@@ -232,15 +233,7 @@ public struct ProjectSettingsPane: View {
                 }
                 .disabled(session.savingMemory || session.savingRules)
             } else {
-                Text(
-                    (store.projectMemory?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? store.projectMemory!.content
-                    : "尚未写入项目记忆。点击「编辑」记录决策，或在翻篇时填写摘要。"
-                )
-                .font(.system(size: 12.5))
-                .lineSpacing(4)
-                .foregroundStyle(Radix.textPrimary.color)
-                .textSelection(.enabled)
+                filePreview(store.projectMemory, rules: false)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -267,7 +260,7 @@ public struct ProjectSettingsPane: View {
                             store.showToast("文件未加载，请稍后重试")
                             return
                         }
-                        session.rulesDraft = cur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultRules : cur
+                        session.rulesDraft = cur
                         session.editingRules = true
                     }
                     .buttonStyle(.plain)
@@ -303,15 +296,7 @@ public struct ProjectSettingsPane: View {
                 }
                 .disabled(session.savingMemory || session.savingRules)
             } else {
-                Text(
-                    (store.projectRules?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? store.projectRules!.content
-                    : Self.defaultRules
-                )
-                .font(.system(size: 12.5))
-                .lineSpacing(4)
-                .foregroundStyle(Radix.textPrimary.color)
-                .textSelection(.enabled)
+                filePreview(store.projectRules, rules: true)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -320,6 +305,39 @@ public struct ProjectSettingsPane: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Radix.borderSubtle.color, lineWidth: 0.5))
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private func filePreview(_ file: ProjectFileResponse?, rules: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let file, !file.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("已保存").font(.caption).foregroundStyle(.secondary)
+                projectMarkdown(file.content, path: file.relPath)
+            } else if store.roomLoading {
+                ProgressView("正在读取…").controlSize(.small)
+            } else if file == nil {
+                Text("读取失败，请重新加载项目文件。").foregroundStyle(.secondary)
+                Button("重新读取") {
+                    if let project = store.activeProject { Task { await store.loadRoomDetails(project: project) } }
+                }
+            } else if rules {
+                Text("尚未设置群规").font(.headline)
+                Text("以下仅为示例，尚未保存").font(.caption).foregroundStyle(.secondary)
+                projectMarkdown(Self.defaultRules, path: "群规示例")
+                Button("使用模板") {
+                    store.edits.rulesDraft = Self.defaultRules
+                    store.edits.editingRules = true
+                }
+            } else {
+                Text("尚未写入项目记忆。点击「编辑」记录决策，或在翻篇时填写摘要。").font(.callout)
+            }
+        }
+    }
+
+    private func projectMarkdown(_ content: String, path: String) -> some View {
+        NativeMarkdownView(markdown: content, fontSize: 13, onOpenLink: store.openLink) { excerpt in
+            store.draftQuote = MessageQuote(author: path, excerpt: excerpt)
         }
     }
 
@@ -351,6 +369,13 @@ public struct ProjectSettingsPane: View {
                     }
                     .buttonStyle(SecondaryActionButtonStyle(compact: true))
 
+                    Button("复制路径") { store.copyToClipboard(proj.rootPath) }
+                        .buttonStyle(.borderless)
+                }
+                HStack {
+                    Button("在 Finder 中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: proj.rootPath)])
+                    }.buttonStyle(.borderless)
                     Button("重命名") {
                         store.renameTargetProject = proj
                     }
@@ -361,9 +386,19 @@ public struct ProjectSettingsPane: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
+                if proj.isGitRepo {
+                    Button("新建独立工作树…") { confirmTree = true }
+                        .confirmationDialog("创建独立项目和 Git 分支？", isPresented: $confirmTree) {
+                            Button("创建并打开") { Task { await store.createWorktree() } }
+                        } message: {
+                            Text("以最近一次提交为起点，不带入未提交修改。两个工作区的结果需要自行合并。")
+                        }
+                    Divider()
+                }
                 Text("关联 Asana 项目")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Radix.textSecondary.color)
+                Text("仅保存项目关联，尚未验证 Asana 连接。").font(.caption).foregroundStyle(.secondary)
                 TextField("例如：Lila Code Roadmap 或留空", text: asanaDraft)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
@@ -374,13 +409,14 @@ public struct ProjectSettingsPane: View {
                         Task { await store.saveProjectAsana(asanaDraft.wrappedValue) }
                     }
                     .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .disabled(asanaDraft.wrappedValue == (proj.asanaProject ?? ""))
                 }
             }
 
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("危险操作")
+                Text("移除会清除群聊和文档记录，保留本地目录及 .lila 文件。")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Radix.textSecondary.color)
                 Button("移除该项目…") {

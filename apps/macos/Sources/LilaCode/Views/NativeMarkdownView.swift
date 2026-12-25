@@ -73,6 +73,7 @@ public struct NativeMarkdownView: View {
 
 /// Pure AppKit TextKit 2 prose view powering all non-table Markdown blocks.
 private struct NativeProseTextView: NSViewRepresentable {
+    @Environment(\.chatSearch) private var search
     let markdown: String
     let fontSize: CGFloat
     let onOpenLink: (URL) -> Void
@@ -93,21 +94,17 @@ private struct NativeProseTextView: NSViewRepresentable {
         tv.isHorizontallyResizable = false
         tv.isVerticallyResizable = false
         tv.delegate = context.coordinator
-        tv.linkTextAttributes = [
-            .foregroundColor: Radix.blue11.nsColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand,
-        ]
+        tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         context.coordinator.textView = tv
-        tv.applyMarkdown(markdown, fontSize: fontSize)
+        tv.applyMarkdown(markdown, fontSize: fontSize, search: search)
         return tv
     }
 
     func updateNSView(_ tv: AutoSizingMarkdownTextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
         context.coordinator.onQuoteSelection = onQuoteSelection
-        if tv.lastRenderedMarkdown != markdown || tv.lastFontSize != fontSize {
-            tv.applyMarkdown(markdown, fontSize: fontSize)
+        if tv.lastRenderedMarkdown != markdown || tv.lastFontSize != fontSize || tv.lastSearch != search {
+            tv.applyMarkdown(markdown, fontSize: fontSize, search: search)
         }
     }
 
@@ -250,6 +247,7 @@ private struct SelectionBubbleView: View {
 }
 
 public final class AutoSizingMarkdownTextView: NSTextView {
+    var lastSearch = ""
     var lastRenderedMarkdown = ""
     var lastFontSize: CGFloat = 14
     private var cachedWidth: CGFloat = -1
@@ -283,7 +281,8 @@ public final class AutoSizingMarkdownTextView: NSTextView {
         }
     }
 
-    func applyMarkdown(_ markdown: String, fontSize: CGFloat) {
+    func applyMarkdown(_ markdown: String, fontSize: CGFloat, search: String = "") {
+        lastSearch = search
         lastRenderedMarkdown = markdown
         lastFontSize = fontSize
         cachedWidth = -1
@@ -294,7 +293,16 @@ public final class AutoSizingMarkdownTextView: NSTextView {
                 if value != nil { quoteRanges.append(range) }
             }
         }
-        textStorage?.setAttributedString(attr)
+        if search.isEmpty {
+            textStorage?.setAttributedString(attr)
+        } else {
+            let highlighted = NSMutableAttributedString(attributedString: attr)
+            for range in SearchHighlights.ranges(in: attr.string, query: search) {
+                highlighted.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.42),
+                                         range: NSRange(range, in: attr.string))
+            }
+            textStorage?.setAttributedString(highlighted)
+        }
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -582,8 +590,9 @@ public enum MarkdownAttributedBuilder {
             guard let url = URL(string: "lila-doc:\(encoded)") else { continue }
             ns.addAttributes([
                 .link: url,
-                .foregroundColor: Radix.blue11.nsColor,
-                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .foregroundColor: Radix.textPrimary.nsColor,
+                .backgroundColor: Radix.uiElement.nsColor,
+                .font: NSFont.systemFont(ofSize: baseFont.pointSize, weight: .medium),
             ], range: range)
         }
     }
@@ -790,6 +799,7 @@ public enum MarkdownBlockParser {
 
 /// Crisp native SwiftUI GFM table view with Radix surfaces, 0.5pt borders, inline Markdown, and horizontal scroll.
 private struct NativeMarkdownTableView: View {
+    @Environment(\.chatSearch) private var search
     let table: MarkdownTable
     let fontSize: CGFloat
     let onOpenLink: (URL) -> Void
@@ -874,9 +884,9 @@ private struct NativeMarkdownTableView: View {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let rendered: Text = {
             if let attr = try? AttributedString(markdown: text, options: opts) {
-                return Text(attr)
+                return Text(SearchHighlights.apply(attr, query: search))
             }
-            return Text(text)
+            return Text(SearchHighlights.apply(AttributedString(text), query: search))
         }()
 
         rendered
@@ -893,5 +903,34 @@ private struct NativeMarkdownTableView: View {
                     Rectangle().fill(Radix.borderSubtle.color.opacity(0.65)).frame(width: 0.5)
                 }
             }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatSearch = ""
+}
+
+enum SearchHighlights {
+    static func ranges(in text: String, query: String) -> [Range<String.Index>] {
+        guard !query.isEmpty else { return [] }
+        var start = text.startIndex
+        var matches: [Range<String.Index>] = []
+        while start < text.endIndex,
+              let match = text.range(of: query, options: .caseInsensitive, range: start..<text.endIndex),
+              match.upperBound > start {
+            matches.append(match)
+            start = match.upperBound
+        }
+        return matches
+    }
+
+    static func apply(_ source: AttributedString, query: String) -> AttributedString {
+        guard !query.isEmpty else { return source }
+        var result = source
+        let text = String(source.characters)
+        for match in ranges(in: text, query: query) {
+            if let range = Range(match, in: result) { result[range].backgroundColor = Color.yellow.opacity(0.42) }
+        }
+        return result
     }
 }
