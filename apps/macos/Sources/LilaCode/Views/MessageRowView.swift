@@ -93,60 +93,76 @@ private struct UserBubbleRow: View {
     @State private var hovering = false
     @State private var copied = false
 
+    @ViewBuilder private var topicLabel: some View {
+        if let topic = entry.topic, !topic.isEmpty {
+            Label(topic, systemImage: "bubble.left.and.bubble.right").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var textBubble: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            topicLabel
+            if let quote = entry.metadata?.quote {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Radix.borderHover.color)
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(quote.author)
+                            .lineLimit(1).truncationMode(.middle).help(quote.author)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Radix.textSecondary.color)
+                        Text(quote.excerpt)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Radix.textSecondary.color)
+                            .lineLimit(2)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if let id = quote.messageID { store.revealMessage(id) }
+                }
+                .help(quote.messageID == nil ? quote.excerpt : "定位原消息")
+            }
+            if !entry.text.isEmpty {
+                Text(entry.text)
+                    .font(.system(size: 14))
+                    .lineSpacing(4.5)
+                    .foregroundStyle(Radix.textPrimary.color)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 9)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape
+                .fill(Radix.userBubble.color)
+                .overlay(
+                    shape.strokeBorder(
+                        colorScheme == .dark ? Radix.borderSubtle.color.opacity(0.45) : .clear,
+                        lineWidth: 0.5
+                    )
+                )
+        }
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 1) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let topic = entry.topic, !topic.isEmpty {
-                    Label(topic, systemImage: "bubble.left.and.bubble.right").font(.caption).foregroundStyle(.secondary)
-                }
-                if let quote = entry.metadata?.quote {
-                    HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Radix.borderHover.color)
-                            .frame(width: 2)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(quote.author)
-                                .lineLimit(1).truncationMode(.middle).help(quote.author)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Radix.textSecondary.color)
-                            Text(quote.excerpt)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Radix.textSecondary.color)
-                                .lineLimit(2)
+            VStack(alignment: .trailing, spacing: 8) {
+                if let meta = entry.metadata, let names = meta.attachmentNames, !names.isEmpty {
+                    MessageAttachmentLayout {
+                        ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                            MessageAttachmentView(name: name, source: meta.imageSource(at: index))
                         }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let id = quote.messageID { store.revealMessage(id) }
-                    }
-                    .help(quote.messageID == nil ? quote.excerpt : "定位原消息")
                 }
-
-                ForEach(Array((entry.metadata?.attachmentNames ?? []).enumerated()), id: \.offset) { _, name in
-                    Label(name, systemImage: "paperclip")
-                        .font(.callout).lineLimit(1).truncationMode(.middle).help(name)
+                if !entry.text.isEmpty || entry.metadata?.quote != nil {
+                    textBubble
+                } else {
+                    topicLabel
                 }
-                if !entry.text.isEmpty {
-                    Text(entry.text)
-                        .font(.system(size: 14))
-                        .lineSpacing(4.5)
-                        .foregroundStyle(Radix.textPrimary.color)
-                        .textSelection(.enabled)
-                }
-            }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 9)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-                shape
-                    .fill(Radix.userBubble.color)
-                    .overlay(
-                        shape.strokeBorder(
-                            colorScheme == .dark ? Radix.borderSubtle.color.opacity(0.45) : .clear,
-                            lineWidth: 0.5
-                        )
-                    )
             }
             .frame(maxWidth: 560, alignment: .trailing)
 

@@ -222,13 +222,6 @@ public struct RichComposerView: View {
                 return .ignored
             }
 
-            if let relay = store.currentRelay, !store.sending {
-                let details = [relay.stage, relay.runtime?.rawValue, relay.model, relay.effort, relay.serviceTier]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                let usage = store.usage.map { " · \($0.used) / \($0.window) tokens" } ?? ""
-                Text(details + usage).font(.caption.monospacedDigit()).textSelection(.enabled)
-                    .foregroundStyle(Radix.textSecondary.color)
-            }
             if let conflict = store.steeringConflict {
                 Text(conflict)
                     .font(.system(size: 12))

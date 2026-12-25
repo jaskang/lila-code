@@ -137,6 +137,8 @@ public struct UserMessageMeta: Codable, Sendable, Equatable {
     public let references: [String]?
     public let attachments: [String]?
     public var attachmentNames: [String]? = nil
+    // Only a locally composed draft can supply file URLs. Omitted from CodingKeys.
+    var localAttachmentFiles: [URL] = []
     public var clientMessageID: String? = nil
 
     public init(
@@ -144,12 +146,14 @@ public struct UserMessageMeta: Codable, Sendable, Equatable {
         references: [String]? = nil,
         attachments: [String]? = nil,
         attachmentNames: [String]? = nil,
+        localAttachmentFiles: [URL] = [],
         clientMessageID: String? = nil
     ) {
         self.quote = quote
         self.references = references
         self.attachments = attachments
         self.attachmentNames = attachmentNames
+        self.localAttachmentFiles = localAttachmentFiles
         self.clientMessageID = clientMessageID
     }
 

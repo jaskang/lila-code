@@ -83,7 +83,7 @@ private struct NativeProseTextView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> AutoSizingMarkdownTextView {
-        let tv = AutoSizingMarkdownTextView()
+        let tv = AutoSizingMarkdownTextView(usingTextLayoutManager: true)
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
@@ -254,12 +254,46 @@ public final class AutoSizingMarkdownTextView: NSTextView {
     var lastFontSize: CGFloat = 14
     private var cachedWidth: CGFloat = -1
     private var cachedHeight: CGFloat = 22
+    private var quoteRanges: [NSRange] = []
+
+    // Draw outside the text so selection, copying and quoting never include the rule.
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !quoteRanges.isEmpty else { return }
+        Radix.borderHover.nsColor.setFill()
+        for rect in quoteRules() where rect.intersects(dirtyRect) {
+            NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+
+    func quoteRules() -> [CGRect] {
+        guard let layout = textLayoutManager, let content = layout.textContentManager else { return [] }
+        return quoteRanges.compactMap { range in
+            guard let start = content.location(content.documentRange.location, offsetBy: range.location),
+                  let end = content.location(start, offsetBy: range.length),
+                  let textRange = NSTextRange(location: start, end: end) else { return nil }
+            var bounds = CGRect.null
+            layout.enumerateTextSegments(in: textRange, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+                bounds = bounds.union(rect)
+                return true
+            }
+            guard !bounds.isNull else { return nil }
+            return CGRect(x: textContainerOrigin.x, y: textContainerOrigin.y + bounds.minY,
+                          width: 3, height: bounds.height)
+        }
+    }
 
     func applyMarkdown(_ markdown: String, fontSize: CGFloat) {
         lastRenderedMarkdown = markdown
         lastFontSize = fontSize
         cachedWidth = -1
         let attr = MarkdownAttributedBuilder.build(markdown, baseFontSize: fontSize)
+        quoteRanges.removeAll(keepingCapacity: true)
+        if markdown.contains(">") {
+            attr.enumerateAttribute(MarkdownAttributedBuilder.quoteKey, in: NSRange(location: 0, length: attr.length)) { value, range, _ in
+                if value != nil { quoteRanges.append(range) }
+            }
+        }
         textStorage?.setAttributedString(attr)
     }
 
@@ -299,6 +333,8 @@ public final class AutoSizingMarkdownTextView: NSTextView {
 
 /// Clean native Markdown → NSAttributedString builder with headings, lists, blockquotes, fenced code, inline code, bold/italic, and links.
 public enum MarkdownAttributedBuilder {
+    static let quoteKey = NSAttributedString.Key("LilaCode.Blockquote")
+
     public static func build(_ markdown: String, baseFontSize: CGFloat = 14) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
@@ -345,8 +381,41 @@ public enum MarkdownAttributedBuilder {
             codeLang = ""
         }
 
+        var quoteStart: Int?
+        var quoteBreak = false
+        func finishQuote() {
+            if let start = quoteStart {
+                out.addAttribute(quoteKey, value: true, range: NSRange(location: start, length: out.length - start))
+            }
+            quoteStart = nil
+            quoteBreak = false
+        }
+
         for (idx, rawLine) in lines.enumerated() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if !inCodeFence, trimmed.hasPrefix(">"), !trimmed.hasPrefix(">=") {
+                let line = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+                guard !line.isEmpty else {
+                    quoteBreak = quoteStart != nil
+                    continue
+                }
+                if out.length > 0 && !out.string.hasSuffix("\n") {
+                    out.append(NSAttributedString(string: "\n"))
+                }
+                let style = NSMutableParagraphStyle()
+                style.headIndent = 14
+                style.firstLineHeadIndent = 14
+                style.lineSpacing = 3
+                style.paragraphSpacingBefore = quoteBreak ? 6 : 0
+                style.paragraphSpacing = 3
+                let content = inlineAttributed(line, baseFont: baseFont, monoFont: monoFont, textColor: secondaryColor)
+                content.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: content.length))
+                if quoteStart == nil { quoteStart = out.length }
+                out.append(content)
+                quoteBreak = false
+                continue
+            }
+            if quoteStart != nil { finishQuote() }
             if trimmed.hasPrefix("```") {
                 if inCodeFence {
                     flushCodeBlock()
@@ -386,19 +455,6 @@ public enum MarkdownAttributedBuilder {
                 continue
             }
 
-            // Blockquote
-            if trimmed.hasPrefix("> ") {
-                let p = NSMutableParagraphStyle()
-                p.headIndent = 12
-                p.firstLineHeadIndent = 12
-                p.lineSpacing = 4
-                p.paragraphSpacing = 6
-                let content = inlineAttributed(String(trimmed.dropFirst(2)), baseFont: baseFont, monoFont: monoFont, textColor: secondaryColor)
-                content.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: content.length))
-                out.append(content)
-                continue
-            }
-
             // Bullet list
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
                 let leadingSpaces = rawLine.prefix(while: { $0 == " " }).count
@@ -429,6 +485,7 @@ public enum MarkdownAttributedBuilder {
             out.append(para)
         }
 
+        finishQuote()
         if inCodeFence {
             flushCodeBlock()
         }

@@ -89,6 +89,17 @@ public final class CoreClient: Sendable {
         queryItems: [URLQueryItem] = [],
         body: (any Encodable)? = nil
     ) async throws -> T {
+        let data = try await responseData(path, method: method, queryItems: queryItems, body: body)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func attachmentData(id: UUID) async throws -> Data {
+        try await responseData("v1/attachments/\(id.uuidString.lowercased())", method: "GET", queryItems: [], body: nil)
+    }
+
+    private func responseData(
+        _ path: String, method: String, queryItems: [URLQueryItem], body: (any Encodable)?
+    ) async throws -> Data {
         var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !queryItems.isEmpty {
             comps.queryItems = queryItems
@@ -113,7 +124,7 @@ public final class CoreClient: Sendable {
             let raw = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
             throw CoreClientError(message: raw)
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return data
     }
 
     func shutdownIfIdle(dataDir: String, started: Int64) async throws {

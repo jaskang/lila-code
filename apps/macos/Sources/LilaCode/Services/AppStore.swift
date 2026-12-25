@@ -685,6 +685,22 @@ public final class AppStore {
         }
     }
 
+    @ObservationIgnored private let imageThumbnails: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    func messageImage(_ source: MessageImageSource, expanded: Bool = false) async -> CGImage? {
+        if !expanded, let cached = imageThumbnails.object(forKey: source.cacheKey) { return cached }
+        guard let image = try? await source.decode(client: client, maxPixelSize: expanded ? 2560 : 640),
+              !Task.isCancelled else { return nil }
+        if !expanded {
+            imageThumbnails.setObject(image, forKey: source.cacheKey, cost: image.bytesPerRow * image.height)
+        }
+        return image
+    }
+
     func pickAttachments() {
         guard let room = activeRoomID else { return }
         let panel = NSOpenPanel()
@@ -737,6 +753,7 @@ public final class AppStore {
                 references: refs,
                 attachments: nil,
                 attachmentNames: original.files.map(\.lastPathComponent),
+                localAttachmentFiles: original.files,
                 clientMessageID: clientMsgID
             )
         )
