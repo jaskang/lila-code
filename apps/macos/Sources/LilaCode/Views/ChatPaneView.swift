@@ -197,7 +197,7 @@ public struct ChatPaneView: View {
 
             if store.connected && store.legacyCore {
                 HStack {
-                    Text("当前 Core 不支持任务设置，请在任务结束后升级并重启 Core。")
+                    Text("已连接旧版 Core，可查看项目和历史。请在任务结束后重启 Core，再发送新任务。")
                     Spacer()
                     Button("重新检测") { Task { await store.refreshAll() } }
                 }.font(.callout).padding(8).background(Radix.amber3.color)

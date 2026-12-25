@@ -407,6 +407,7 @@ public final class AppStore {
             let (ws, health, allGates, latestBriefing, cfg) = try await (wsReq, healthReq, gatesReq, briefingReq, cfgReq)
             connected = true
             legacyCore = health.singleUseApproval != true || health.executionOptions != true
+                || health.idempotentSend != true || health.activeTasks == nil
             latestSeq = max(latestSeq, health.latestSeq)
             projects = ws.projects
             members = ws.members

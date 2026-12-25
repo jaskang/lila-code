@@ -33,12 +33,17 @@ public enum CoreDaemon {
         return hex
     }
 
-    public static func ensureRunning(token: String) async -> Result<String, Error> {
-        if await isHealthyAndAuthed(token: token) {
+    public static func ensureRunning(token: String, session: URLSession = .shared) async -> Result<String, Error> {
+        let existing: HealthResponse?
+        do {
+            existing = try await authenticatedHealth(token: token, session: session)
+        } catch {
+            return .failure(error)
+        }
+        if let existing, !shouldRestart(existing) {
             return .success("running")
         }
 
-        let existing = await isPortRespondingToHealth()
         guard let binURL = locateBinary() else {
             return .failure(NSError(
                 domain: "LilaCode",
@@ -47,17 +52,15 @@ public enum CoreDaemon {
             ))
         }
 
-        if existing {
+        if let started = existing?.startedAtUnix {
             do {
-                let client = CoreClient(token: token)
-                let health = try await client.health()
-                guard let started = health.startedAtUnix else { throw CoreClientError(message: "当前 Core 不支持安全重启") }
+                let client = CoreClient(baseURL: baseURL, token: token, session: session)
                 try await client.shutdownIfIdle(dataDir: dataDir.path, started: started)
                 for _ in 0..<40 {
-                    if !(await isPortRespondingToHealth()) { break }
+                    if !(await isPortRespondingToHealth(session: session)) { break }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                if await isPortRespondingToHealth() { throw CoreClientError(message: "Core 仍在运行") }
+                if await isPortRespondingToHealth(session: session) { throw CoreClientError(message: "Core 仍在运行") }
             } catch {
                 return .failure(CoreClientError(message: "未停止后台进程。请等现有任务结束后重启当前 Core。\(error.localizedDescription)"))
             }
@@ -89,7 +92,7 @@ public enum CoreDaemon {
 
         for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(120))
-            if await isHealthyAndAuthed(token: token) {
+            if let _ = try? await authenticatedHealth(token: token, session: session) {
                 return .success("started")
             }
         }
@@ -100,50 +103,41 @@ public enum CoreDaemon {
         ))
     }
 
-    private static func isHealthyAndAuthed(token: String) async -> Bool {
-        var req = URLRequest(url: baseURL.appendingPathComponent("v1/workspace"))
-        req.timeoutInterval = 1.5
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
-        } catch {
-            return false
+    /// A reachable Core with bad credentials must never enter the restart path.
+    private static func authenticatedHealth(token: String, session: URLSession) async throws -> HealthResponse? {
+        var healthRequest = URLRequest(url: baseURL.appendingPathComponent("health"))
+        healthRequest.timeoutInterval = 1.5
+        guard let (data, response) = try? await session.data(for: healthRequest) else { return nil }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let health = try? JSONDecoder().decode(HealthResponse.self, from: data),
+              health.status == "ok" else {
+            throw CoreClientError(message: "本地端口未返回有效的 Core 状态，请检查正在运行的服务。")
         }
-
-        // Also ensure the running daemon isn't an outdated lila-core binary from before a rebuild
-        var healthReq = URLRequest(url: baseURL.appendingPathComponent("health"))
-        healthReq.timeoutInterval = 1.5
-        guard let (data, hResp) = try? await URLSession.shared.data(for: healthReq),
-              (hResp as? HTTPURLResponse)?.statusCode == 200,
-              let health = try? JSONDecoder().decode(HealthResponse.self, from: data) else {
-            return false
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/workspace"))
+        request.timeoutInterval = 1.5
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (_, workspace) = try await session.data(for: request)
+        guard let http = workspace as? HTTPURLResponse, http.statusCode == 200 else {
+            throw CoreClientError(message: "无法访问本地工作区，请检查 Core 凭证和数据目录。")
         }
-        let hasCurrentCapabilities = health.idempotentSend == true
-            && health.briefing == true
-            && health.activeWork == true
-            && health.pagedTranscript == true
-            && health.activeTasks != nil
-        if !hasCurrentCapabilities {
-            return false
-        }
-        // If an on-disk binary is newer than the daemon start time and no workers are busy, restart cleanly
-        if let binURL = locateBinary(),
-           let attrs = try? FileManager.default.attributesOfItem(atPath: binURL.path),
-           let modDate = attrs[.modificationDate] as? Date,
-           let startedAt = health.startedAtUnix,
-           Int64(modDate.timeIntervalSince1970) > startedAt + 1,
-           (health.activeTasks ?? health.activeWorkers) == 0 {
-            return false
-        }
-        return true
+        return health
     }
 
-    private static func isPortRespondingToHealth() async -> Bool {
+    private static func shouldRestart(_ health: HealthResponse) -> Bool {
+        // Older 0.3.0 builds report cached workers but lack the idle-shutdown API.
+        // Keep their workspace available during upgrade, even with a newer binary on disk.
+        guard health.activeTasks == 0, let startedAt = health.startedAtUnix,
+              let binURL = locateBinary(),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: binURL.path),
+              let modDate = attrs[.modificationDate] as? Date else { return false }
+        return Int64(modDate.timeIntervalSince1970) > startedAt + 1
+    }
+
+    private static func isPortRespondingToHealth(session: URLSession) async -> Bool {
         var req = URLRequest(url: baseURL.appendingPathComponent("health"))
         req.timeoutInterval = 1.0
         do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
+            let (_, resp) = try await session.data(for: req)
             return (resp as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false
