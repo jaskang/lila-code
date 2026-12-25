@@ -151,7 +151,7 @@ public struct CommandPaletteView: View {
                         } else if failed {
                             HStack {
                                 Text("历史搜索失败").foregroundStyle(.secondary)
-                                Button("重试") { retry += 1 }
+                                Button("重试") { retry += 1 }.buttonStyle(.lilaCompact)
                             }.padding(8)
                         }
                         if items.isEmpty && !searching && !failed {

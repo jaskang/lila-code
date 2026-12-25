@@ -61,7 +61,7 @@ private struct ExecutionPanel: View {
             HStack {
                 Text("执行选项").font(.headline)
                 Spacer()
-                Button("完成") { presented = false }.keyboardShortcut(.defaultAction)
+                Button("完成") { presented = false }.buttonStyle(.lilaConfirm).keyboardShortcut(.defaultAction)
             }
             if let running = store.runningMemberName {
                 Text("\(running) \(store.respondingMember == nil ? "等待确认" : "正在执行") · 结束后可修改")
@@ -73,12 +73,9 @@ private struct ExecutionPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Group {
-                        Picker("本次任务", selection: $state.execution.workflow) {
-                            Text("单人").tag("")
-                            Text("并行调研").tag("research")
-                            if store.activeProject?.overview == false { Text("协作开发").tag("team") }
-                        }
-                        .pickerStyle(.segmented)
+                        LilaSegments(label: "本次任务", selection: $state.execution.workflow,
+                                     options: [.init("", "单人"), .init("research", "并行调研")] +
+                                        (store.activeProject?.overview == false ? [.init("team", "协作开发")] : []))
                         .onChange(of: store.execution.workflow) { _, mode in
                             if !mode.isEmpty {
                                 store.execution.skill = ""
@@ -109,64 +106,54 @@ private struct ExecutionPanel: View {
                 .padding(.trailing, 8)
             }
         }
-        .padding(16).frame(width: 365, height: advanced ? 440 : 328)
+        .padding(16).frame(width: 365, height: advanced || (selected.runtime == .codex && model != nil) ? 440 : 348)
+        .background(Radix.popoverSurface.color)
+        .disclosureGroupStyle(LilaDisclosureStyle())
     }
 
     @ViewBuilder private var modelOptions: some View {
         @Bindable var state = store
         if selected.workflow.isEmpty {
-            Picker("默认成员", selection: $state.execution.member) {
-                ForEach(store.members) { member in Text(member.name).tag(member.name) }
-            }
+            LilaSelect(label: "默认成员", selection: $state.execution.member,
+                       options: store.members.map { .init($0.name, $0.name) }, fallback: selected.member).row()
         }
         if target == "Lila" && selected.workflow.isEmpty {
-            Picker("Lila 引擎", selection: Binding(get: { selected.runtime }, set: { store.execution.select($0) })) {
-                Text("自动").tag(RuntimeKind?.none)
-                Text("Codex").tag(RuntimeKind?.some(.codex))
-                Text("Antigravity").tag(RuntimeKind?.some(.agy))
-            }
+            LilaSelect(label: "Lila 引擎", selection: Binding(get: { selected.runtime }, set: { store.execution.select($0) }),
+                       options: [.init(nil, "自动"), .init(.codex, "Codex"), .init(.agy, "Antigravity")]).row()
         }
         if let runtime = selected.runtime {
-            Picker(runtime == .codex ? "Codex" : "Antigravity", selection: Binding(get: { selected.model }, set: {
+            LilaSelect(label: runtime == .codex ? "Codex" : "Antigravity", selection: Binding(get: { selected.model }, set: {
                 store.execution.select(runtime)
                 store.execution.model = $0
-            })) {
-                Text("引擎默认").tag("")
-                ForEach(agent?.models ?? []) { model in Text(model.displayName).tag(model.id) }
-            }
+            }), options: [.init("", "引擎默认")] + (agent?.models ?? []).map { .init($0.id, $0.displayName) },
+                       fallback: selected.model).row()
             if agent?.available != true {
                 Text("引擎不可用，请检查登录状态").foregroundStyle(Radix.amber11.color)
             }
             if let model, runtime == .codex {
-                Picker("推理强度", selection: Binding(get: { selected.effort }, set: {
+                LilaSelect(label: "推理强度", selection: Binding(get: { selected.effort }, set: {
                     if store.execution.runtime != runtime { store.execution.select(runtime) }
                     store.execution.model = model.id
                     store.execution.effort = $0
-                })) {
-                    Text("默认").tag("")
-                    ForEach(model.supportedEfforts ?? [], id: \.self) { Text($0).tag($0) }
-                }
-                Picker("服务等级", selection: Binding(get: { selected.tier }, set: {
+                }), options: [.init("", "默认")] + (model.supportedEfforts ?? []).map { .init($0, $0) },
+                           fallback: selected.effort).row()
+                LilaSelect(label: "服务等级", selection: Binding(get: { selected.tier }, set: {
                     if store.execution.runtime != runtime { store.execution.select(runtime) }
                     store.execution.model = model.id
                     store.execution.tier = $0
-                })) {
-                    Text("继承设置").tag("")
-                    Text("标准").tag("default")
-                    ForEach(model.serviceTiers ?? [], id: \.self) { Text($0).tag($0) }
-                }
+                }), options: [.init("", "继承设置"), .init("default", "标准")] +
+                    (model.serviceTiers ?? []).filter { $0 != "default" }.map { .init($0, $0) },
+                           fallback: selected.tier).row()
             }
         }
     }
 
     @ViewBuilder private var contextOptions: some View {
         let topics = Set(store.threads.map(\.Topic) + ["", selected.topic]).sorted()
-        Picker("上下文", selection: Binding(get: { selected.topic }, set: {
+        LilaSelect(label: "上下文", selection: Binding(get: { selected.topic }, set: {
             store.execution.topic = $0
             store.execution.action = ""
-        })) {
-            ForEach(topics, id: \.self) { Text($0.isEmpty ? "主话题" : $0).tag($0) }
-        }
+        }), options: topics.map { .init($0, $0.isEmpty ? "主话题" : $0) }).row()
         let current = threads.first { $0.Topic == selected.topic }
         if let current, current.Window > 0 {
             ProgressView(value: min(1, Double(current.Used) / Double(current.Window))) {
@@ -177,15 +164,15 @@ private struct ExecutionPanel: View {
             Button("压缩 \(target) 的 Codex 会话") {
                 presented = false
                 Task { await store.compact(current) }
-            }
+            }.buttonStyle(.lilaCompact)
         }
-        TextField("新话题名称", text: $newTopic).textFieldStyle(.roundedBorder)
+        TextField("新话题名称", text: $newTopic).formField()
         HStack {
             Button("新建独立话题") { chooseTopic(fork: false) }
             if current != nil && selected.runtime != .agy && selected.workflow.isEmpty {
                 Button("从当前会话分叉") { chooseTopic(fork: true) }
             }
-        }.disabled(newTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || topics.contains(newTopic.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }.buttonStyle(.lilaCompact).disabled(newTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || topics.contains(newTopic.trimmingCharacters(in: .whitespacesAndNewlines)))
         Text(selected.action == "fork" ? "下次发送时从所选 Codex 会话分叉。" : "切换后继续对应话题。聊天记录仍在群内显示。")
             .font(.caption).foregroundStyle(.secondary)
     }
@@ -207,16 +194,14 @@ private struct ExecutionPanel: View {
                 do { catalog = try await store.inspectTools() }
                 catch { failure = error.localizedDescription }
             }
-        }.disabled(loading)
+        }.buttonStyle(.lilaCompact).disabled(loading)
         if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
         if let catalog {
-            Picker("本次技能", selection: Binding(get: { selected.skill }, set: {
+            LilaSelect(label: "本次技能", selection: Binding(get: { selected.skill }, set: {
                 if store.execution.runtime != .codex { store.execution.select(.codex) }
                 store.execution.skill = $0
-            })) {
-                Text("自动").tag("")
-                ForEach(catalog.Skills, id: \.Path) { Text($0.Name).tag($0.Name) }
-            }
+            }), options: [.init("", "自动")] + catalog.Skills.map { .init($0.Name, $0.Name) },
+                       fallback: selected.skill).row()
             if let skill = catalog.Skills.first(where: { $0.Name == selected.skill }) {
                 Text(skill.Description).font(.caption).foregroundStyle(.secondary)
             }
@@ -227,6 +212,16 @@ private struct ExecutionPanel: View {
                         .font(.caption).textSelection(.enabled)
                 }
             }
+        }
+    }
+}
+
+private extension LilaSelect {
+    func row() -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.system(size: 12.5)).frame(width: 78, alignment: .leading)
+                .accessibilityHidden(true)
+            self
         }
     }
 }

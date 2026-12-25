@@ -435,72 +435,54 @@ public struct QuietChromeButtonStyle: ButtonStyle {
     }
 }
 
-/// Cohesive Radix v3 monochrome primary action button (gray-12 fill + inverted ink, tactile 0.97 press).
-public struct PrimaryActionButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
-    public var compact: Bool
+struct ActionButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, quiet, destructive }
+    let kind: Kind
+    var compact = false
+    @Environment(\.isEnabled) private var enabled
+    @State private var hover = false
 
-    public init(compact: Bool = false) {
-        self.compact = compact
+    private var ink: Color {
+        if !enabled { return Radix.textSecondary.color.opacity(0.78) }
+        switch kind {
+        case .primary: return Radix.paneBackground.color
+        case .destructive: return Radix.red11.color
+        case .secondary: return Radix.textPrimary.color
+        case .quiet: return hover ? Radix.textPrimary.color : Radix.textSecondary.color
+        }
     }
 
-    public func makeBody(configuration: Configuration) -> some View {
+    private func fill(pressed: Bool) -> Color {
+        if !enabled { return kind == .quiet ? .clear : Radix.uiElement.color }
+        switch kind {
+        case .primary: return Radix.textPrimary.color.opacity(pressed ? 0.75 : hover ? 0.89 : 1)
+        case .secondary: return pressed ? Radix.uiActive.color : hover ? Radix.uiHover.color : Radix.uiElement.color
+        case .quiet: return pressed ? Radix.uiHover.color : hover ? Radix.uiElement.color : .clear
+        case .destructive: return Radix.red3.color.opacity(pressed ? 0.65 : hover ? 1 : 0.78)
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
         configuration.label
             .font(.system(size: compact ? 12 : 13, weight: .medium))
-            .foregroundStyle(Radix.paneBackground.color)
-            .padding(.horizontal, compact ? 11 : 14)
-            .padding(.vertical, compact ? 5.5 : 7)
-            .background(
-                RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                    .fill(Radix.textPrimary.color.opacity(hovering ? 0.88 : 1.0))
-            )
-            .opacity(isEnabled ? 1.0 : 0.42)
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.97 : 1.0))
-            .animation(AppleMotion.press, value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .onHover { hovering = $0 }
+            .foregroundStyle(ink)
+            .padding(.horizontal, kind == .quiet ? 6 : compact ? 11 : 14)
+            .frame(minHeight: compact ? 28 : 32)
+            .background(fill(pressed: configuration.isPressed), in: shape)
+            .contentShape(shape)
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: 0.1), value: hover)
     }
 }
 
-/// Cohesive Radix v3 monochrome secondary action button (gray-3 fill + gray-7 rim, tactile 0.97 press).
-public struct SecondaryActionButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
-    public var compact: Bool
-    public var destructive: Bool
-
-    public init(compact: Bool = false, destructive: Bool = false) {
-        self.compact = compact
-        self.destructive = destructive
-    }
-
-    public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12 : 13, weight: .medium))
-            .foregroundStyle(destructive ? Radix.red11.color : Radix.textPrimary.color)
-            .padding(.horizontal, compact ? 10 : 13)
-            .padding(.vertical, compact ? 5.5 : 7)
-            .background(
-                RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                    .fill(
-                        configuration.isPressed
-                            ? Radix.uiActive.color
-                            : (hovering ? (destructive ? Radix.red3.color : Radix.uiHover.color) : Radix.uiElement.color)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                            .strokeBorder(destructive ? Radix.red9.color.opacity(0.35) : Radix.borderControl.color, lineWidth: 0.5)
-                    )
-            )
-            .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.97 : 1.0))
-            .animation(AppleMotion.press, value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .onHover { hovering = $0 }
-    }
+extension ButtonStyle where Self == ActionButtonStyle {
+    static var lilaPrimary: Self { Self(kind: .primary) }
+    static var lilaSecondary: Self { Self(kind: .secondary) }
+    static var lilaQuiet: Self { Self(kind: .quiet, compact: true) }
+    static var lilaCompact: Self { Self(kind: .secondary, compact: true) }
+    static var lilaConfirm: Self { Self(kind: .primary, compact: true) }
+    static var lilaDestructive: Self { Self(kind: .destructive, compact: true) }
 }
 
 /// Forces the enclosing AppKit `NSScrollView` to use trackless `.overlay` scrollbars (no opaque gutter)

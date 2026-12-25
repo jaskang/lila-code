@@ -498,6 +498,7 @@ public struct ExecutionTraceView: View {
                                     let preview = match.map { String(detail[$0.lowerBound...].prefix(150)) } ?? String(detail.prefix(150))
                                     Text(SearchHighlights.apply(AttributedString(preview), query: search)).lineLimit(1)
                                 }
+                                .disclosureGroupStyle(LilaDisclosureStyle())
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(Radix.textSecondary.color)
                                 .padding(.leading, 18)
@@ -566,39 +567,35 @@ public struct ConfirmationCardView: View {
             }
 
             if deferred {
-                Button("继续处理") { deferred = false }.buttonStyle(.borderless)
+                Button("继续处理") { deferred = false }.buttonStyle(.lilaQuiet)
             } else {
                 ForEach(questions) { question in
                     let reply = Binding(get: { answers[question.id] ?? "" }, set: { answers[question.id] = $0 })
                     Text(question.question).font(.body)
                     if question.isSecret == true {
-                        SecureField("输入回答", text: reply)
+                        SecureField("输入回答", text: reply).formField()
                     } else {
                         ForEach(question.options ?? [], id: \.label) { option in
-                            Button {
+                            AnswerRow(title: option.label, detail: option.description,
+                                      selected: !customQuestions.contains(question.id) && reply.wrappedValue == option.label) {
                                 customQuestions.remove(question.id)
                                 reply.wrappedValue = option.label
-                            } label: {
-                                Label(option.label, systemImage: !customQuestions.contains(question.id) && reply.wrappedValue == option.label ? "checkmark.circle.fill" : "circle")
-                            }.buttonStyle(.plain)
-                            if let detail = option.description { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                            }
                         }
                         if question.options?.isEmpty == false {
                             let custom = customQuestions.contains(question.id)
-                            Button {
+                            AnswerRow(title: "其他…", detail: nil, selected: custom) {
                                 customQuestions.insert(question.id)
                                 reply.wrappedValue = customAnswers[question.id] ?? ""
-                            } label: {
-                                Label("其他…", systemImage: custom ? "checkmark.circle.fill" : "circle")
-                            }.buttonStyle(.plain)
+                            }
                             if custom {
                                 TextField("输入其他回答", text: Binding(get: { reply.wrappedValue }, set: {
                                     customAnswers[question.id] = $0
                                     reply.wrappedValue = $0
-                                }))
+                                })).formField()
                             }
                         } else {
-                            TextField("输入回答", text: reply)
+                            TextField("输入回答", text: reply).formField()
                         }
                     }
                 }
@@ -611,7 +608,8 @@ public struct ConfirmationCardView: View {
                 if gate.metadata?.mode == "form" {
                     Text("JSON 对象，例如 {\"name\":\"demo\"}").font(.caption).foregroundStyle(.secondary)
                     if !gate.acceptsForm(form) { Text("请输入有效的 JSON 对象").foregroundStyle(.red) }
-                    TextField("JSON 对象", text: $form, axis: .vertical).textFieldStyle(.roundedBorder)
+                    TextField("JSON 对象", text: $form, axis: .vertical)
+                        .font(.body.monospaced()).formField(multiline: true, invalid: !gate.acceptsForm(form))
                 }
                 if !gate.artifactRefs.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -649,47 +647,18 @@ public struct ConfirmationCardView: View {
 
                 if commentOpen {
                     TextField("写下补充说明或修改意见…", text: $comment)
-                        .textFieldStyle(.roundedBorder)
+                        .formField()
                         .font(.system(size: 13))
                 }
 
-                HStack(spacing: 8) {
-                    if gate.kind == .humanReview {
-                        Button {
-                            withAnimation(AppleMotion.micro) { commentOpen.toggle() }
-                        } label: {
-                            Text(commentOpen ? "收起备注" : "备注")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Radix.textSecondary.color)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .contentShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(QuietChromeButtonStyle(cornerRadius: 6))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        secondaryActions
+                        decisionActions
                     }
-
-                    Spacer()
-
-                    Button("稍后") { deferred = true }.buttonStyle(.borderless)
-                        .disabled(submitting).help("收起卡片，任务会继续等待")
-                    Button(gate.kind == .permissionApproval ? "拒绝本次" : "拒绝") {
-                        AppleHaptics.impact()
-                        Task {
-                            await store.resolveGate(gate, status: .rejected, option: "Reject", comment: comment.isEmpty ? nil : comment)
-                        }
-                    }
-                    .buttonStyle(SecondaryActionButtonStyle(compact: true))
-                    .disabled(submitting)
-
-                    if !gate.onlyRejection {
-                        Button(submitTitle) {
-                            AppleHaptics.commit()
-                            Task {
-                                await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment, answers: answers, form: gate.metadata?.mode == "form" ? form : nil)
-                            }
-                        }
-                        .buttonStyle(PrimaryActionButtonStyle(compact: true))
-                        .disabled(submitting || !gate.acceptsForm(form) || questions.contains { answers[$0.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                    VStack(alignment: .trailing, spacing: 6) {
+                        secondaryActions
+                        decisionActions
                     }
                 }
             }
@@ -704,6 +673,72 @@ public struct ConfirmationCardView: View {
                 )
         )
         .padding(.leading, indented ? 39 : 0)
+    }
+
+    private var secondaryActions: some View {
+        HStack(spacing: 4) {
+            if gate.kind == .humanReview {
+                Button(commentOpen ? "收起备注" : "备注") {
+                    withAnimation(AppleMotion.micro) { commentOpen.toggle() }
+                }.buttonStyle(.lilaQuiet)
+            }
+            Spacer(minLength: 0)
+            Button("稍后") { deferred = true }.buttonStyle(.lilaQuiet)
+                .help("收起卡片，任务会继续等待")
+        }.disabled(submitting)
+    }
+
+    private var decisionActions: some View {
+        HStack(spacing: 6) {
+            Button(gate.kind == .permissionApproval ? "拒绝本次" : "拒绝") {
+                AppleHaptics.impact()
+                Task {
+                    await store.resolveGate(gate, status: .rejected, option: "Reject", comment: comment.isEmpty ? nil : comment)
+                }
+            }
+            .buttonStyle(.lilaCompact)
+            .disabled(submitting)
+
+            if !gate.onlyRejection {
+                Button(submitTitle) {
+                    AppleHaptics.commit()
+                    Task {
+                        await store.resolveGate(gate, status: .approved, option: "Approve", comment: comment.isEmpty ? nil : comment, answers: answers, form: gate.metadata?.mode == "form" ? form : nil)
+                    }
+                }
+                .buttonStyle(.lilaConfirm)
+                .disabled(submitting || !gate.acceptsForm(form) || questions.contains { answers[$0.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            }
+        }.fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct AnswerRow: View {
+    let title: String
+    let detail: String?
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 8) {
+                Circle().strokeBorder(selected ? Radix.textPrimary.color : Radix.borderHover.color, lineWidth: 1.25)
+                    .frame(width: 14, height: 14)
+                    .overlay { if selected { Circle().fill(Radix.textPrimary.color).padding(3) } }
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                    if let detail, !detail.isEmpty {
+                        Text(detail).font(.caption).foregroundStyle(Radix.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietChromeButtonStyle(isActive: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -723,7 +758,7 @@ public struct ResolvedGateRowView: View {
             if gate.kind == .humanReview, let comment = gate.decisionComment, !comment.isEmpty,
                gate.metadata?.questions?.contains(where: { $0.isSecret == true }) != true {
                 Button("查看备注", systemImage: "text.bubble") { showingComment.toggle() }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .labelStyle(.iconOnly).buttonStyle(.lilaQuiet)
                     .popover(isPresented: $showingComment) {
                         Text(comment).textSelection(.enabled).padding(12).frame(maxWidth: 320)
                     }

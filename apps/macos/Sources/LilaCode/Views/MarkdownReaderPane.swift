@@ -66,7 +66,7 @@ private struct DocumentReader: View {
                 Button(store.readerIDELabel) { store.openInPreferredIDE(path: file?.absPath) }
                     .help("在 IDE 中" + store.readerIDELabel).fixedSize()
                     .disabled(store.readerLoading || store.readerError != nil)
-            }.buttonStyle(.borderless).font(.callout).padding(.horizontal, 14).frame(height: 34)
+            }.buttonStyle(.lilaQuiet).font(.callout).padding(.horizontal, 14).frame(height: 34)
             if let version, oldVersion || version.changeSummary?.isEmpty == false {
                 Text((oldVersion ? "历史版本 · " : "") + (version.changeSummary ?? ""))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -77,7 +77,7 @@ private struct DocumentReader: View {
                 VStack(spacing: 10) {
                     Text("文档加载失败").font(.headline)
                     Text(error).foregroundStyle(.secondary)
-                    Button("重试") { Task { await store.retryDocument() } }
+                    Button("重试") { Task { await store.retryDocument() } }.buttonStyle(.lilaCompact)
                 }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.readerLoading {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -103,16 +103,12 @@ private struct DocumentReader: View {
                     .lineLimit(1).truncationMode(.middle)
             }.help("复制路径 · " + file.relPath)
         } else if let version, let name = store.readerArtifactName {
-            Menu {
-                ForEach(store.readerArtifactVersions) { item in
-                    let summary = item.changeSummary.map { " · " + $0 } ?? ""
-                    Button("v\(item.version) · \(item.author)" + summary) {
-                        Task { await store.openArtifactReader(name: name, version: item.version) }
-                    }
-                }
-            } label: {
-                Text("v\(version.version) · \(version.author)").lineLimit(1)
-            }.disabled(store.readerArtifactVersions.count < 2).frame(maxWidth: 155)
+            LilaSelect(label: "文档版本", selection: Binding(get: { version.version }, set: { number in
+                Task { await store.openArtifactReader(name: name, version: number) }
+            }), options: store.readerArtifactVersions.map { item in
+                .init(item.version, "v\(item.version) · \(item.author)", detail: item.changeSummary)
+            }, compact: true, fallback: "v\(version.version) · \(version.author)")
+            .disabled(store.readerArtifactVersions.count < 2).frame(maxWidth: 155)
         }
     }
 
@@ -151,7 +147,7 @@ private struct DocumentReader: View {
                     Text("已加入草稿")
                     Button("继续阅读") { quoted = false }
                     if wide { Button("返回对话") { store.wideDocSheetOpen = false } }
-                }.font(.callout).padding(10).background(.regularMaterial, in: Capsule()).padding(8)
+                }.buttonStyle(.lilaCompact).font(.callout).padding(10).background(.regularMaterial, in: Capsule()).padding(8)
             }
         }
     }

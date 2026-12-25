@@ -168,13 +168,13 @@ struct ImagePreviewSheet: View {
                     Button("实际大小") { zoom = 1 / scale; offset = .zero }
                     Button("关闭", systemImage: "xmark") { dismiss() }
                         .keyboardShortcut(.cancelAction).labelStyle(.iconOnly)
-                }
+                }.buttonStyle(.lilaQuiet)
                 GeometryReader { geo in
                     ZStack {
                         if let image {
                             zoomable(image, in: geo.size).accessibilityLabel(item.name)
                         } else if failed {
-                            Button("图片加载失败，重试") { attempt += 1 }
+                            Button("图片加载失败，重试") { attempt += 1 }.buttonStyle(.lilaCompact)
                         } else { ProgressView() }
                     }.frame(width: geo.size.width, height: geo.size.height).clipped()
                 }

@@ -222,7 +222,7 @@ private struct TurnPageSheet: View {
                 .foregroundStyle(Radix.textSecondary.color)
             TextField("记忆摘要（可选）", text: $edits.pageNote, axis: .vertical)
                 .lineLimit(3...6)
-                .textFieldStyle(.roundedBorder)
+                .formField(multiline: true)
             Text("填写的摘要会追加到 .lila/memory.md").font(.caption).foregroundStyle(.secondary)
             if let error = edits.error { Text(error).foregroundStyle(Radix.red11.color) }
             if edits.editingMemory && hasNote {
@@ -230,10 +230,10 @@ private struct TurnPageSheet: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { store.turnPageOpen = false }.keyboardShortcut(.cancelAction)
+                Button("取消") { store.turnPageOpen = false }.buttonStyle(.lilaQuiet).keyboardShortcut(.cancelAction)
                 Button(hasNote ? "写入记忆并翻篇" : "翻篇") { Task { await store.turnPage() } }
                     .disabled(store.isBusy || store.sending || (edits.editingMemory && hasNote))
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.lilaPrimary).keyboardShortcut(.defaultAction)
             }
         }
         .disabled(edits.turningPage)
@@ -257,11 +257,11 @@ struct ProjectNameSheet: View {
         let folder = (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
         VStack(alignment: .leading, spacing: 12) {
             Text(project == nil ? "新建空白项目" : "重命名项目").font(.headline)
-            LabeledContent("项目名称") { TextField("例如 lila-demo", text: $name).focused($focused) }
+            LabeledContent("项目名称") { TextField("例如 lila-demo", text: $name).focused($focused).formField() }
             if project == nil {
                 LabeledContent("本地目录") {
-                    TextField("自动创建", text: $path)
-                    Button("选择…") { if let dir = CoreDaemon.pickFolder() { path = dir } }
+                    TextField("自动创建", text: $path).formField()
+                    Button("选择…") { if let dir = CoreDaemon.pickFolder() { path = dir } }.buttonStyle(.lilaSecondary)
                 }
                 let root = store.appSettings?.dataDir ?? "~/.lila-code"
                 Text(folder.isEmpty ? "将在 \(root)/projects 下自动创建独立目录" : "将使用 \(folder)")
@@ -272,7 +272,7 @@ struct ProjectNameSheet: View {
             if let failure { Text(failure).foregroundStyle(Radix.red11.color).textSelection(.enabled) }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(.lilaQuiet).keyboardShortcut(.cancelAction)
                 Button(project == nil ? "创建" : "保存") {
                     guard !saving else { return }
                     saving = true
@@ -285,7 +285,7 @@ struct ProjectNameSheet: View {
                         }
                         if failure == nil { dismiss() }
                     }
-                }.keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty || trimmed == project?.name)
+                }.buttonStyle(.lilaPrimary).keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty || trimmed == project?.name)
             }
         }.padding(20).frame(width: 430).disabled(saving).interactiveDismissDisabled(saving)
             .onAppear { name = project?.name ?? ""; focused = true }

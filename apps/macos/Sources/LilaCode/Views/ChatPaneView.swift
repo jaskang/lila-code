@@ -205,7 +205,7 @@ public struct ChatPaneView: View {
                         .foregroundStyle(Radix.amber11.color)
                     Spacer()
                     Button("重新连接") { store.boot() }.disabled(store.connecting)
-                        .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                        .buttonStyle(.lilaCompact)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
@@ -217,7 +217,7 @@ public struct ChatPaneView: View {
                     Text("已连接旧版 Core，可查看项目和历史。请在任务结束后重启 Core，再发送新任务。")
                     Spacer()
                     Button("重新检测") { Task { await store.refreshAll() } }
-                }.font(.callout).padding(8).background(Radix.amber3.color)
+                }.buttonStyle(.lilaCompact).font(.callout).padding(8).background(Radix.amber3.color)
             }
 
             if let error = store.roomLoadError, let project = store.activeProject {
@@ -225,7 +225,7 @@ public struct ChatPaneView: View {
                     Text(error).lineLimit(2).help(error)
                     Spacer()
                     Button("重试") { Task { await store.loadRoomDetails(project: project) } }
-                }.font(.callout).padding(8).background(Radix.amber3.color)
+                }.buttonStyle(.lilaCompact).font(.callout).padding(8).background(Radix.amber3.color)
             }
 
             // Optional ⌘F find bar
@@ -287,10 +287,10 @@ public struct ChatPaneView: View {
                         Image(systemName: "externaldrive.badge.exclamationmark").font(.largeTitle)
                         Text("暂时无法读取项目").font(.title3.weight(.semibold))
                         Text("本地服务未连接，请重新连接后查看项目。").foregroundStyle(.secondary)
-                        Button("重新连接") { store.boot() }.buttonStyle(PrimaryActionButtonStyle(compact: true))
+                        Button("重新连接") { store.boot() }.buttonStyle(.lilaConfirm)
                         DisclosureGroup("连接详情") {
                             Text(store.bootNote).textSelection(.enabled).padding(6)
-                        }.font(.callout).frame(maxWidth: 350)
+                        }.disclosureGroupStyle(LilaDisclosureStyle()).font(.callout).frame(maxWidth: 350)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.activeProject == nil {
@@ -303,33 +303,8 @@ public struct ChatPaneView: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(Radix.textSecondary.color)
                     HStack(spacing: 10) {
-                        Button {
-                            store.pickAndAddProject()
-                        } label: {
-                            Text("打开本地目录")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Radix.paneBackground.color)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(Radix.textPrimary.color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .buttonStyle(SubtlePressStyle())
-
-                        Button {
-                            store.newProjectSheetOpen = true
-                        } label: {
-                            Text("新建空白项目")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Radix.textPrimary.color)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(Radix.uiElement.color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(Radix.borderControl.color, lineWidth: 0.5)
-                                )
-                        }
-                        .buttonStyle(SubtlePressStyle())
+                        Button("打开本地目录") { store.pickAndAddProject() }.buttonStyle(.lilaPrimary)
+                        Button("新建空白项目") { store.newProjectSheetOpen = true }.buttonStyle(.lilaSecondary)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -629,7 +604,7 @@ public struct ChatPaneView: View {
                 guard store.draftText.isEmpty else { return }
                 store.draftText = prompt
                 store.composerFocus = UUID()
-            }.buttonStyle(.bordered).controlSize(.small)
+            }.buttonStyle(.lilaCompact)
         }
     }
 

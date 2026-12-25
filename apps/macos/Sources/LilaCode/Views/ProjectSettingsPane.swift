@@ -5,7 +5,6 @@ import SwiftUI
 public struct ProjectSettingsPane: View {
     @Environment(AppStore.self) private var store
     @State private var confirmTree = false
-    @Namespace private var tabNamespace
 
     private static let defaultMemory = """
     # 项目记忆
@@ -52,35 +51,9 @@ public struct ProjectSettingsPane: View {
                 Rectangle().fill(Radix.borderSubtle.color).frame(height: 0.5)
             }
 
-            // Smooth sliding tab bar (matchedGeometryEffect — zero re-mount flicker!)
-            HStack(spacing: 2) {
-                ForEach(ProjectSettingsTab.allCases) { tab in
-                    let active = store.projectSettingsTab == tab
-                    Button {
-                        withAnimation(AppleMotion.micro) {
-                            store.projectSettingsTab = tab
-                        }
-                    } label: {
-                        Text(tab.rawValue)
-                            .font(.system(size: 12.5, weight: active ? .medium : .regular))
-                            .foregroundStyle(active ? Radix.textPrimary.color : Radix.textSecondary.color)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 28)
-                            .background {
-                                if active {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Radix.paneBackground.color)
-                                        .matchedGeometryEffect(id: "project-settings-tab", in: tabNamespace)
-                                        .shadow(color: .black.opacity(0.06), radius: 2, x: 0, y: 1)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Radix.uiElement.color))
+            @Bindable var state = store
+            LilaSegments(label: "项目设置", selection: $state.projectSettingsTab,
+                         options: ProjectSettingsTab.allCases.map { .init($0, $0.rawValue) })
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .overlay(alignment: .bottom) {
@@ -214,22 +187,17 @@ public struct ProjectSettingsPane: View {
                 TextEditor(text: $session.memoryDraft)
                     .font(.system(size: 12.5, design: .monospaced))
                     .frame(minHeight: 180)
-                    .padding(6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Radix.inputBackground.color)
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Radix.borderControl.color, lineWidth: 1))
-                    )
+                    .formField(multiline: true)
                 HStack(spacing: 8) {
                     Spacer()
                     Button("取消") { session.editingMemory = false }
-                        .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                        .buttonStyle(.lilaCompact)
                     Button("保存") {
                         AppleHaptics.commit()
                         guard let projectID = store.selectedProjectID else { return }
                         Task { await store.saveProjectFile(memory: true, projectID: projectID, session: session) }
                     }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaConfirm)
                 }
                 .disabled(session.savingMemory || session.savingRules)
             } else {
@@ -277,22 +245,17 @@ public struct ProjectSettingsPane: View {
                 TextEditor(text: $session.rulesDraft)
                     .font(.system(size: 12.5, design: .monospaced))
                     .frame(minHeight: 200)
-                    .padding(6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Radix.inputBackground.color)
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Radix.borderControl.color, lineWidth: 1))
-                    )
+                    .formField(multiline: true)
                 HStack(spacing: 8) {
                     Spacer()
                     Button("取消") { session.editingRules = false }
-                        .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                        .buttonStyle(.lilaCompact)
                     Button("保存") {
                         AppleHaptics.commit()
                         guard let projectID = store.selectedProjectID else { return }
                         Task { await store.saveProjectFile(memory: false, projectID: projectID, session: session) }
                     }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaConfirm)
                 }
                 .disabled(session.savingMemory || session.savingRules)
             } else {
@@ -332,7 +295,7 @@ public struct ProjectSettingsPane: View {
             } else {
                 Text("尚未写入项目记忆。点击「编辑」记录决策，或在翻篇时填写摘要。").font(.callout)
             }
-        }
+        }.buttonStyle(.lilaCompact)
     }
 
     private func projectMarkdown(_ content: String, path: String) -> some View {
@@ -367,19 +330,19 @@ public struct ProjectSettingsPane: View {
                     } label: {
                         Label("在 IDE 中打开", systemImage: "folder")
                     }
-                    .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaCompact)
 
                     Button("复制路径") { store.copyToClipboard(proj.rootPath) }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.lilaQuiet)
                 }
                 HStack {
                     Button("在 Finder 中显示") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: proj.rootPath)])
-                    }.buttonStyle(.borderless)
+                    }.buttonStyle(.lilaQuiet)
                     Button("重命名") {
                         store.renameTargetProject = proj
                     }
-                    .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaCompact)
                 }
             }
 
@@ -388,6 +351,7 @@ public struct ProjectSettingsPane: View {
             VStack(alignment: .leading, spacing: 8) {
                 if proj.isGitRepo {
                     Button("新建独立工作树…") { confirmTree = true }
+                        .buttonStyle(.lilaCompact)
                         .confirmationDialog("创建独立项目和 Git 分支？", isPresented: $confirmTree) {
                             Button("创建并打开") { Task { await store.createWorktree() } }
                         } message: {
@@ -400,7 +364,7 @@ public struct ProjectSettingsPane: View {
                     .foregroundStyle(Radix.textSecondary.color)
                 Text("仅保存项目关联，尚未验证 Asana 连接。").font(.caption).foregroundStyle(.secondary)
                 TextField("例如：Lila Code Roadmap 或留空", text: asanaDraft)
-                    .textFieldStyle(.roundedBorder)
+                    .formField()
                     .font(.system(size: 13))
                 HStack {
                     Spacer()
@@ -408,7 +372,7 @@ public struct ProjectSettingsPane: View {
                         AppleHaptics.commit()
                         Task { await store.saveProjectAsana(asanaDraft.wrappedValue) }
                     }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaConfirm)
                     .disabled(asanaDraft.wrappedValue == (proj.asanaProject ?? ""))
                 }
             }
@@ -422,7 +386,7 @@ public struct ProjectSettingsPane: View {
                 Button("移除该项目…") {
                     store.removeTargetProject = proj
                 }
-                .buttonStyle(SecondaryActionButtonStyle(compact: true, destructive: true))
+                .buttonStyle(.lilaDestructive)
             }
         }
     }

@@ -62,7 +62,7 @@ struct DraftFiles: View {
             }
             if files.count > limit {
                 Button(compact ? "另 \(files.count - limit + 1) 个附件" : "收起") { expanded.toggle() }
-                    .buttonStyle(.borderless).frame(height: 40)
+                    .buttonStyle(.lilaQuiet).frame(height: 40)
             }
         }
         Group {

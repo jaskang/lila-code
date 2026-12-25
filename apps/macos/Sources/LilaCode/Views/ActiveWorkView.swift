@@ -57,14 +57,14 @@ public struct ActiveWorkDetailBody: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                 if let detail = receipt.detail, !detail.isEmpty {
                                     if let entry = store.transcript.last(where: { $0.toolCallID == detail }) {
-                                        Button("查看原始步骤") { store.revealMessage(entry.id) }.buttonStyle(.link)
+                                        Button("查看原始步骤") { store.revealMessage(entry.id) }.buttonStyle(.lilaQuiet)
                                         if receipt.status == .failed, let output = entry.toolDetail {
                                             Text(output).lineLimit(2).textSelection(.enabled)
                                         }
                                     }
                                     DisclosureGroup("技术详情") {
                                         Text(detail).font(.caption.monospaced()).textSelection(.enabled)
-                                    }.font(.caption)
+                                    }.disclosureGroupStyle(LilaDisclosureStyle()).font(.caption)
                                 }
                             }
                         }

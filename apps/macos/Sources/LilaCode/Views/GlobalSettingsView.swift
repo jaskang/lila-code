@@ -122,6 +122,7 @@ public struct GlobalSettingsView: View {
             }
             .background(Radix.paneBackground.color)
         }
+        .disclosureGroupStyle(LilaDisclosureStyle())
         .frame(width: 780, height: 520)
         .onAppear { hydrateFromStore() }
         .onChange(of: store.appSettings) { old, _ in if old == nil { hydrateFromStore() } }
@@ -155,13 +156,12 @@ public struct GlobalSettingsView: View {
                 Button {
                     Task { await store.refreshLocalAgents(force: true) }
                 } label: {
-                    if store.localAgentsLoading {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Text("重新检测")
-                    }
+                    Label("重新检测", systemImage: "arrow.clockwise")
+                        .opacity(store.localAgentsLoading ? 0 : 1)
+                        .overlay { if store.localAgentsLoading { ProgressView().controlSize(.mini) } }
                 }
-                .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                .buttonStyle(.lilaQuiet)
+                .disabled(store.localAgentsLoading)
             }
 
             if let error = store.agentError {
@@ -215,39 +215,28 @@ public struct GlobalSettingsView: View {
                 .foregroundStyle(Radix.textPrimary.color)
 
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("代码查看与 Diff IDE")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Radix.textPrimary.color)
-                    Spacer()
-                    Picker("IDE", selection: $preferredIDE) {
-                        Text("自动检测").tag("auto")
-                        Text("Zed").tag("zed")
-                        Text("Cursor").tag("cursor")
-                        Text("VS Code").tag("vscode")
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                    GridRow {
+                        Text("代码查看与 Diff IDE")
+                        LilaSelect(label: "代码查看与 Diff IDE", selection: $preferredIDE, options: [
+                            .init("auto", "自动检测"), .init("zed", "Zed"),
+                            .init("cursor", "Cursor"), .init("vscode", "VS Code")
+                        ], fallback: preferredIDE)
                     }
-                    .labelsHidden()
-                    .frame(width: 140)
+                    GridRow {
+                        Text("Antigravity CLI")
+                        TextField("agy", text: $agyBin)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .formField().accessibilityLabel("Antigravity CLI 路径")
+                    }
+                    GridRow {
+                        Text("Codex CLI")
+                        TextField("codex", text: $codexBin)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .formField().accessibilityLabel("Codex CLI 路径")
+                    }
                 }
-
-                Divider()
-
-                HStack {
-                    Text("Antigravity (agy)")
-                        .font(.system(size: 13))
-                        .frame(width: 130, alignment: .leading)
-                    TextField("agy", text: $agyBin)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5, design: .monospaced))
-                }
-                HStack {
-                    Text("Codex (codex)")
-                        .font(.system(size: 13))
-                        .frame(width: 130, alignment: .leading)
-                    TextField("codex", text: $codexBin)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5, design: .monospaced))
-                }
+                .font(.system(size: 13))
 
                 HStack {
                     Spacer()
@@ -260,7 +249,7 @@ public struct GlobalSettingsView: View {
                             saving = false
                         }
                     }
-                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                    .buttonStyle(.lilaPrimary)
                     .disabled(!engineDirty)
                     .onChange(of: engineDirty) { _, changed in if changed { result[.engines] = nil } }
                 }
@@ -290,9 +279,10 @@ public struct GlobalSettingsView: View {
                         .foregroundStyle(Radix.textSecondary.color)
                 }
             }
+            .toggleStyle(LilaSwitchStyle())
             if asanaEnabled {
                 TextField("默认 Asana 工作区名称", text: $asanaWorkspace)
-                    .textFieldStyle(.roundedBorder)
+                    .formField()
                     .font(.system(size: 13))
             }
 
@@ -307,6 +297,7 @@ public struct GlobalSettingsView: View {
                         .foregroundStyle(Radix.textSecondary.color)
                 }
             }
+            .toggleStyle(LilaSwitchStyle())
 
             HStack {
                 Spacer()
@@ -319,7 +310,7 @@ public struct GlobalSettingsView: View {
                         saving = false
                     }
                 }
-                .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                .buttonStyle(.lilaPrimary)
                 .disabled(!integrationDirty)
                 .onChange(of: integrationDirty) { _, changed in if changed { result[.integrations] = nil } }
             }
@@ -340,16 +331,9 @@ public struct GlobalSettingsView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(Radix.textPrimary.color)
                 Spacer()
-                Picker("外观主题", selection: Binding(
-                    get: { store.themeChoice },
-                    set: { store.setTheme($0) }
-                )) {
-                    ForEach(ThemeChoice.allCases) { choice in
-                        Text(choice.rawValue).tag(choice)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                LilaSegments(label: "外观主题", selection: Binding(
+                    get: { store.themeChoice }, set: { store.setTheme($0) }
+                ), options: ThemeChoice.allCases.map { .init($0, $0.rawValue) })
                 .frame(width: 220)
             }
 
@@ -369,7 +353,7 @@ public struct GlobalSettingsView: View {
                 Text(diagnostics).font(.caption.monospaced()).textSelection(.enabled)
                 if !store.connected { Text(store.bootNote).textSelection(.enabled) }
                 if let dir = store.appSettings?.dataDir { Text("数据目录 " + dir).textSelection(.enabled) }
-                Button("复制服务信息") { store.copyToClipboard(diagnostics) }
+                Button("复制服务信息") { store.copyToClipboard(diagnostics) }.buttonStyle(.lilaCompact)
             }
         }
         .padding(14)

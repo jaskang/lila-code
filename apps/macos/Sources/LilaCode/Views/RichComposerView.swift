@@ -111,7 +111,7 @@ public struct RichComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             if store.hasFailedDraft {
                 Button("切换到保留的草稿") { store.swapFailedDraft() }
-                    .buttonStyle(.link).font(.callout)
+                    .buttonStyle(.lilaQuiet).font(.callout)
             }
             if !store.draft.files.isEmpty {
                 DraftFiles().id(store.activeRoomID)
